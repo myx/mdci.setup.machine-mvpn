@@ -1,0 +1,14 @@
+#!/bin/sh
+# PROVIDE: bt_block_daemon
+# REQUIRE: DAEMON suricata
+# KEYWORD: shutdown
+. /etc/rc.subr
+name="bt_block_daemon"
+rcvar="bt_block_daemon_enable"
+desc="BitTorrent detect daemon"
+command="/usr/sbin/daemon"
+command_args="-P /var/run/${name}.pid -t ${name} /usr/local/sbin/bt-block-daemon"
+pidfile="/var/run/${name}.pid"
+load_rc_config $name
+: ${bt_block_daemon_enable:=NO}
+run_rc_command "$1"

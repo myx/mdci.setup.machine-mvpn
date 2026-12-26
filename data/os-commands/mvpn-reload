@@ -1,0 +1,34 @@
+#!/bin/sh
+# Puts the certificate certbot holds for this server where strongSwan reads it,
+# writes the certificate names into swanctl.conf, and reloads nginx and strongSwan.
+# certbot runs it after a renewal, and the install after it wrote swanctl.conf.
+
+set -e
+
+. /usr/local/etc/mvpn/machine.conf
+
+[ -s "/usr/local/etc/letsencrypt/live/$mvpnName/privkey.pem" ] || { echo "ERROR: certbot holds no key for $mvpnName" >&2 ; exit 1 ; }
+
+if [ -f /usr/local/etc/swanctl/swanctl.conf ] ; then
+	ln -sf "/usr/local/etc/letsencrypt/live/$mvpnName/privkey.pem" /usr/local/etc/swanctl/private/privkey.pem
+
+	# one file a certificate of the chain: strongSwan sends them all to the client
+	rm -f /usr/local/etc/swanctl/x509/*
+	awk -v filePrefix=/usr/local/etc/swanctl/x509/cert- '/^-----BEGIN CERTIFICATE-----/ { certIndex++ ; } certIndex { print > ( filePrefix sprintf( "%02d", certIndex ) ) ; }' "/usr/local/etc/letsencrypt/live/$mvpnName/fullchain.pem"
+	certNames="$( cd /usr/local/etc/swanctl/x509 && ls | tr '\n' ',' )"
+	[ -n "$certNames" ] || { echo "ERROR: the chain certbot holds for $mvpnName has no certificate" >&2 ; exit 1 ; }
+
+	(
+		confTemp="$( mktemp /usr/local/etc/swanctl/swanctl.conf.XXXXXX )"
+		trap 'rm -f -- "$confTemp"' EXIT
+		sed -E "s|^([[:space:]]*)certs[[:space:]]*=[[:space:]]*cert-.*|\1certs = ${certNames%,}|" /usr/local/etc/swanctl/swanctl.conf > "$confTemp"
+		cat "$confTemp" > /usr/local/etc/swanctl/swanctl.conf
+	)
+fi
+
+! service nginx status > /dev/null 2>&1 || service nginx reload
+
+if [ -f /usr/local/etc/swanctl/swanctl.conf ] && service strongswan status > /dev/null 2>&1 ; then
+	swanctl --flush-certs
+	service strongswan reload
+fi

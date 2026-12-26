@@ -1,0 +1,15 @@
+credentials==1.1
+fastapi==0.70.0
+h11==0.12.0
+idna==3.3
+iniconfig==1.1.1
+Jinja2==3.0.2
+MarkupSafe==2.0.1
+mitogen==0.3.0
+python-jose==3.3.0
+vici==5.9.3
+websockets==10.0
+python-dotenv==0.19.1
+pydantic==1.10.18
+typing-extensions==4.5.0
+uvicorn~=0.30.1

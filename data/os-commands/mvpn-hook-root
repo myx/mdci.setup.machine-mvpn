@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -e
+
+logger "Swanmanager hook running..."
+
+#############################
+# /usr/local/etc/swanmanager/data/myself.txt
+# swan.tbd9.xyz 10.255.0.13 fc10:ffff::13 10.12.0.0/14 2a02:290:2:623:1100::/78 123...456
+IFS=' ' read MY_HOSTNAME MY_IPv4 MY_IPv6 MY_SUBNET_V4 MY_SUBNET_V6 MY_PUBKEY < /usr/local/etc/swanmanager/data/myself.txt
+MY_FILENAME=`echo $MY_HOSTNAME | sed -E 's/\.|-/_/g'`
+
+cat <<EOF > /usr/local/etc/tinc/swanmesh/tinc.conf
+Name = $MY_FILENAME
+Mode = switch
+ProcessPriority = high
+Device = /dev/tap
+GraphDumpFile = /root/swanmesh.graph
+PingInterval = 5
+PingTimeout = 2
+EOF
+
+cat <<EOF > "/usr/local/etc/tinc/swanmesh/hosts/$MY_FILENAME"
+Address = $MY_HOSTNAME
+Subnet = $MY_IPv4
+Subnet = $MY_SUBNET_V4
+Compression = 0
+
+`echo $MY_PUBKEY | base64 -d | openssl rsa -pubin -pubout`
+EOF
+
+cat <<EOF > /usr/local/etc/tinc/swanmesh/tinc-up
+#!/bin/sh
+logger -i -t "tinc.swanmesh" "tinc-up, name=\$NAME, iface=\$INTERFACE"
+ifconfig \$INTERFACE $MY_IPv4 netmask 255.255.255.0 mtu 1420
+ifconfig \$INTERFACE inet6 $MY_IPv6
+ifconfig \$INTERFACE up
+
+EOF
+
+cat <<EOF > /usr/local/etc/tinc/swanmesh/tinc-down
+#!/bin/sh
+logger -i -t "tinc.swanmesh" "tinc-down, name=\$NAME, iface=\$INTERFACE"
+ifconfig \$INTERFACE destroy &
+EOF
+
+chmod 754 /usr/local/etc/tinc/swanmesh/tinc-*
+
+#############################
+# /usr/local/etc/swanmanager/data/neighbours.txt
+# swan.ndm9.xyz 10.255.0.11 fc10:ffff::11 10.4.0.0/14 2a01:4f8:fff0:7b:1100::/78 123...456
+while IFS=" " read -r NB_HOSTNAME NB_IPv4 NB_IPv6 NB_SUBNET_V4 NB_SUBNET_V6 NB_PUBKEY
+do
+
+NB_FILENAME=`echo $NB_HOSTNAME | sed -E 's/\.|-/_/g'`
+
+cat <<EOF > "/usr/local/etc/tinc/swanmesh/hosts/$NB_FILENAME"
+Address = $NB_HOSTNAME
+Subnet = $NB_IPv4
+Subnet = $NB_SUBNET_V4
+Compression = 0
+
+`echo $NB_PUBKEY | base64 -d | openssl rsa -pubin -pubout`
+EOF
+
+echo "ConnectTo = $NB_FILENAME" >> /usr/local/etc/tinc/swanmesh/tinc.conf
+
+echo "route add $NB_SUBNET_V4 $NB_IPv4" >> /usr/local/etc/tinc/swanmesh/tinc-up
+
+done < /usr/local/etc/swanmanager/data/neighbours.txt
+
+#############################
+# /usr/local/etc/swanmanager/data/ip4-rules.txt
+# 10.5.35.x 10.1.1.12 # swan.ndm9.net 0170-mac123
+ipfw -qf table swan4 flush || true
+while IFS=" " read -r src dst comment
+do
+ipfw -qf table swan4 add $src $dst
+done < /usr/local/etc/swanmanager/data/ip4-rules.txt
+
+#############################
+# /usr/local/etc/swanmanager/data/ip6-rules.txt
+# 2a02:290:2:623:1100:1b00:0:y fc10:1::12 # swan.ndm9.net 0170-mac123
+ipfw -qf table swan6 flush || true
+while IFS=" " read -r src dst comment
+do
+ipfw -qf table swan6 add $src $dst
+done < /usr/local/etc/swanmanager/data/ip6-rules.txt
+
+logger "Swanmanager hook: generator done, restarting services..."
+
+set +e
+set -x
+service radiusd reload
+wg syncconf wg0 <(wg-quick strip wg0)
+service tincd reload

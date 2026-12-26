@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+
+for inputName in MVPN_NAME MVPN_SSH_PORT MVPN_WAN_INTERFACE ; do
+	[ -n "${!inputName:-}" ] || { echo "ERROR: $inputName is not set in the instance project" >&2 ; exit 1 ; }
+done
+
+myx.common setup/server
+myx.common tune/networkProtect
+myx.common setup/client
+
+myx.common lib/setSysctlConf net.inet6.ip6.accept_rtadv 1
+
+myx.common lib/replaceLine /etc/ssh/sshd_config "^Port *" "Port $MVPN_SSH_PORT"
+service sshd reload
+
+sysrc gateway_enable=YES
+sysrc ipv6_gateway_enable=YES
+sysrc firewall_type=open
+sysrc firewall_enable=YES
+sysrc firewall_nat_enable=YES
+
+myx.common lib/setLoaderConf ipfw_load '"yes"'
+myx.common lib/setLoaderConf ipfw_pmod_load '"yes"'
+myx.common lib/setLoaderConf ipfw_nat_load '"yes"'
+
+# what the firewall script and the certificate reload read of the machine
+mkdir -p /usr/local/etc/mvpn
+printf '%s\n' "mvpnName=$MVPN_NAME" "mvpnWanInterface=$MVPN_WAN_INTERFACE" "mvpnSshPort=$MVPN_SSH_PORT" "mvpnAmneziawgTransitPools=\"${MVPN_AMNEZIAWG_TRANSIT_POOLS:-}\"" > /usr/local/etc/mvpn/machine.conf
+
+install -m 750 "$MDCI_FILES_PATH/mvpn-machine/ipfw.rules" /usr/local/etc/ipfw.rules
+sysrc firewall_script=/usr/local/etc/ipfw.rules

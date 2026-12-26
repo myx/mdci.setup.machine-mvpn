@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# ^^^ for syntax checking in the editor only
+#
+# Shared `--monitor`-mode state-persistence helpers, sourced by
+# SwanTorrentDetect.include and SwanActivityProbe.include. Defines
+# SwanMonitorNextRound and SwanMonitorPruneRounds only -- sourcing this
+# file performs no capture of its own, matching this team's own
+# `.include` convention.
+#
+# Each capability keeps its own state directory (never shared between
+# --torrent-detect and --activity-probe, and never the same directory
+# `keeper-ndm.swan-torrent-watch.routine`'s own live agent-driven sweep
+# writes to -- see SwanTorrentDetect.include's own header for why) --
+# these two helpers just operate on whatever directory they're given.
+
+# SwanMonitorNextRound <stateDir> <counterFile>
+#   Reads an integer counter file under stateDir (0 if absent), writes
+#   counter+1 back, and prints the new value -- the round number this
+#   invocation owns.
+SwanMonitorNextRound(){
+	local stateDir="$1" counterFile="$2"
+	mkdir -p "$stateDir"
+	local n=0
+	[ -s "$stateDir/$counterFile" ] && n="$(cat "$stateDir/$counterFile")"
+	n=$((n + 1))
+	echo "$n" > "$stateDir/$counterFile"
+	echo "$n"
+}
+
+# SwanMonitorPruneRounds <stateDir> <retentionDays>
+#   Deletes any round-<N> directory under stateDir whose mtime is older
+#   than retentionDays -- date-based retention (the human-owner's own
+#   framing), not a round-count cap.
+SwanMonitorPruneRounds(){
+	local stateDir="$1" retentionDays="$2"
+	[ -d "$stateDir" ] || return 0
+	find "$stateDir" -maxdepth 1 -type d -name 'round-*' -mtime "+$retentionDays" -exec rm -rf {} +
+}

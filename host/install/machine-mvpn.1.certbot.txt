@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+
+for inputName in MVPN_NAME MVPN_ACME_EMAIL ; do
+	[ -n "${!inputName:-}" ] || { echo "ERROR: $inputName is not set in the instance project" >&2 ; exit 1 ; }
+done
+
+printf '%s\n' '#!/bin/sh' 'certbot renew' > /usr/local/etc/periodic/daily/certbot
+chmod +x /usr/local/etc/periodic/daily/certbot
+
+mkdir -p /usr/local/etc/letsencrypt/renewal-hooks/post
+printf '%s\n' '#!/bin/sh' '/usr/local/sbin/mvpn-reload' > /usr/local/etc/letsencrypt/renewal-hooks/post/reload
+chmod +x /usr/local/etc/letsencrypt/renewal-hooks/post/reload
+
+# one certificate over the three names the clients use. certbot must not read the deploy script as its input
+certbot certonly --standalone --preferred-challenges http --agree-tos --key-type rsa -m "$MVPN_ACME_EMAIL" --expand -d "$MVPN_NAME" -d "ip4.$MVPN_NAME" -d "ip6.$MVPN_NAME" -n < /dev/null
+
+# the chain is sent to the clients from x509: strongSwan needs no CA of its own
+rm -f /usr/local/etc/swanctl/x509ca/*
+
+/usr/local/sbin/mvpn-reload

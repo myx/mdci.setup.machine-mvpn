@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+
+[ -n "${MVPN_RADIUS_SECRET:-}" ] || { echo "ERROR: MVPN_RADIUS_SECRET is not set in the instance project: one secret a host" >&2 ; exit 1 ; }
+
+for raddbFile in dictionary mods-enabled/swanmanager policy.d/deny-blocked sites-available/default ; do
+	cat "$MDCI_FILES_PATH/mvpn-raddb/$raddbFile" > "/usr/local/etc/raddb/$raddbFile"
+done
+
+# clients.conf holds the secret: only root and the server group read it
+(
+	umask 027
+	confTemp="$( mktemp /usr/local/etc/raddb/clients.conf.XXXXXX )"
+	trap 'rm -f -- "$confTemp"' EXIT
+	sed "s|@MVPN_RADIUS_SECRET@|$( printf '%s\n' "$MVPN_RADIUS_SECRET" | sed 's/[\\&|]/\\&/g' )|" "$MDCI_FILES_PATH/mvpn-raddb/clients.conf" > "$confTemp"
+	[ -f /usr/local/etc/raddb/clients.conf ] || : > /usr/local/etc/raddb/clients.conf
+	chmod 640 /usr/local/etc/raddb/clients.conf
+	chgrp freeradius /usr/local/etc/raddb/clients.conf
+	cat "$confTemp" > /usr/local/etc/raddb/clients.conf
+)
+
+sysrc radiusd_enable=YES

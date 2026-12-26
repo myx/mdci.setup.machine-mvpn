@@ -1,0 +1,2 @@
+#!/usr/bin/env sh
+sudo /usr/local/sbin/mvpn-hook-root

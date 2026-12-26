@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+/usr/local/swanmanager_venv/bin/python3 /usr/local/swanmanager/swanmanager/cli/swanmanager.py update-last-login
+/usr/local/swanmanager_venv/bin/python3 /usr/local/swanmanager/swanmanager/cli/swanmanager.py update-last-wg-login
+/usr/local/swanmanager_venv/bin/python3 /usr/local/swanmanager/swanmanager/cli/swanmanager.py update-last-awg-login

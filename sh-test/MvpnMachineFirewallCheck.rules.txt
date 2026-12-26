@@ -1,0 +1,48 @@
+ipfw -q -f flush
+ipfw -q add 100 allow all from any to any via lo0
+ipfw -q add 110 reass all from any to any in
+ipfw -q add 201 deny all from 100.64.0.0/10 to any via wan
+ipfw -q add 202 deny all from 172.16.0.0/12 to any via wan
+ipfw -q add 203 deny all from 169.254.0.0/16 to any via wan
+ipfw -q add 204 deny all from 192.0.2.0/24 to any via wan
+ipfw -q add 205 deny all from 192.168.0.0/16 to any via wan
+ipfw -q add 210 deny all from any to 10.0.0.0/8 via wan
+ipfw -q add 211 deny all from any to 100.64.0.0/10 via wan
+ipfw -q add 212 deny all from any to 172.16.0.0/12 via wan
+ipfw -q add 213 deny all from any to 169.254.0.0/16 via wan
+ipfw -q add 214 deny all from any to 192.0.2.0/24 via wan
+ipfw -q add 215 deny all from any to 192.168.0.0/16 via wan
+ipfw -q add 250 deny tcp from any to any 137,138,139,445
+ipfw -q add 251 deny udp from any to any 137,138,139,445
+ipfw -q add 270 tcp-setmss 1380 tcp from any to any
+ipfw -q add 300 allow ip6 from any to any via wan
+ipfw -q add 310 allow ip6 from any to fd00::/80
+ipfw -q add 311 allow ip6 from any to fd00:1::/80
+ipfw -q add 312 allow ip6 from any to fd00:2::/80
+ipfw -q add 348 count ip from 10.2.0.0/16 to any out // swan-awg-total-traffic
+ipfw -q add 350 fwd tablearg ip4 from table(swan4) to any out
+ipfw -q add 360 fwd tablearg ip6 from table(swan6) to any out
+ipfw -q add 400 nat 1 ip from any to any in recv wan
+ipfw -q add 401 check-state
+ipfw -q add 500 allow icmp from any to me keep-state
+ipfw -q add 501 allow tcp from any to me 2222 keep-state
+ipfw -q add 502 allow tcp from any to me 80,443 keep-state
+ipfw -q add 503 allow udp from any to me 67,68 keep-state
+ipfw -q add 504 allow udp from any to me 500,4500 keep-state // swan-ipsec-total-traffic
+ipfw -q add 505 allow esp from any to me keep-state
+ipfw -q add 506 allow udp from any to me 40127 keep-state
+ipfw -q add 507 allow udp from any to me 40128 keep-state
+ipfw -q add 600 allow tcp from me to any out via wan setup keep-state
+ipfw -q add 601 allow udp from me to any out via wan keep-state
+ipfw -q add 602 allow icmp from me to any out via wan keep-state
+ipfw -q add 701 skipto 900 all from 10.0.0.0/16 to any via wan keep-state // swan-ipsec-ipv4-traffic
+ipfw -q add 702 skipto 900 all from 10.1.0.0/16 to any via wan keep-state // swan-wg-ipv4-traffic
+ipfw -q add 703 skipto 900 all from 10.2.0.0/16 to any via wan keep-state // swan-awg-ipv4-traffic
+ipfw -q add 704 skipto 900 ip from 10.8.0.0/16 to any via wan keep-state // swan-awg-transit-traffic
+ipfw -q add 705 skipto 900 ip from 10.9.0.0/16 to any via wan keep-state // swan-awg-transit-traffic
+ipfw -q add 900 nat 1 ip from any to any out via wan
+ipfw -q add 901 allow ip from any to any
+ipfw -q nat 1 config log if wan same_ports unreg_only reset
+ipfw -q table swan4 create type addr valtype ipv4
+ipfw -q table swan6 create type addr valtype ipv6
+ipfw disable one_pass

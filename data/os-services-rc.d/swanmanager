@@ -1,0 +1,36 @@
+#!/bin/sh
+#
+# PROVIDE: swanmanger
+# REQUIRE: LOGIN DAEMON FILESYSTEMS
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="swanmanager"
+rcvar="swanmanager_enable"
+
+load_rc_config $name
+
+swanmanager_chdir="/usr/local/swanmanager"
+swanmanager_enable="${swanmanager_enable:-"NO"}"
+
+swanmanager_user="${swanmanager_user:-"root"}"
+swanmanager_group="${swanmanager_group:-"wheel"}"
+swanmanager_command="/usr/local/swanmanager_venv/bin/python"
+
+pidfile="/usr/local/swanmanager/.daemon.pid"
+
+export HOME="/usr/local/swanmanager"
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:
+
+. /usr/local/etc/swanmanager/.env
+
+command="/usr/sbin/daemon"
+command_args="-P ${pidfile} -r -f -S -T swanmanager ${swanmanager_command} -m uvicorn swanmanager.api.api:app --uds /tmp/swanmanager.uvicorn.sock"
+
+required_files="${swanmanager_command}"
+
+start_precmd="touch $pidfile ; chown ${swanmanager_user} $pidfile ; chmod 644 $pidfile"
+stop_postcmd="echo swanmanager daemon service is stopped. ; sleep 1 ; echo swanmanager daemon post-stop sleep done."
+
+run_rc_command "$1"

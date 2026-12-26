@@ -1,0 +1,486 @@
+#!/usr/bin/env bash
+# ^^^ for syntax checking in the editor only
+#
+# Local-side orchestration for the BitTorrent/DHT-detection capability,
+# sourced by sh-scripts/RemoteSwanTools.fn.sh's own
+# `--torrent-detect[-report]` subcommands. Defines SwanTorrentDetect
+# and SwanTorrentReportFormat -- sourcing this file performs no capture
+# of its own, matching this team's own `.include` convention.
+#
+# Unlike SwanActivityProbe, this capability had no standalone driver
+# before this reformat -- this include's own single-probe merge/group/
+# rank logic is new, written to reuse the EXACT same remote-capture
+# script `keeper-ndm.swan-torrent-watch.routine`'s own **round-sweep**
+# step already invokes directly: `SwanTorrentDetectCapture.sh` (remote,
+# per node -- renamed from the retired `watch-torrent-detect.sh`, never
+# edited directly, per the human-owner's own standing "watch-*.sh is
+# read-only reference, new capture logic goes in a brand-new
+# non-watch-named file" rule). `SwanTorrentReportFormat` (below) is
+# the report-format logic that used to live in the now-retired
+# standalone `watch-torrent-report-format.sh` script, folded in as this
+# capability's own single source of truth -- both this driver and
+# `keeper-ndm.swan-torrent-watch.routine`'s own **new-detection-report**/
+# **round-summary-report**/**close-out** steps call it directly
+# (source-guard: `type SwanTorrentReportFormat >/dev/null 2>&1 || .
+# "$SWAN_LIB_DIR/SwanTorrentDetect.include"`) instead of each invoking
+# its own copy of a standalone script. The former standalone formatter
+# script is retired.
+#
+# Identity IS resolved to an account id here now (real bug found and
+# fixed live this pass: a real run showed a bare tunnel IP,
+# `10.34.0.3`, instead of an account name, violating the
+# repeatedly-emphasized "never a bare tunnel IP" rule). Resolution now
+# happens inside `SwanTorrentDetectCapture.sh` itself, on the swan node,
+# using the exact same pubkey/EAP-identity join map
+# `SwanActivityTransportCapture.sh` already builds and trusts -- an IP
+# that doesn't resolve to a known account is dropped there, never
+# emitted as a bare IP. This driver's own rows below are keyed by
+# resolved swan_id, matching what `SwanTorrentReportFormat`'s own
+# column-shape documentation already called "account_id".
+#
+# `SwanTorrentDetectCapture.sh` accepts an optional capture-duration
+# argument ($1, seconds) with its own hardcoded default (50s) preserved
+# when called with none -- exactly how the routine's own **round-sweep**
+# still invokes it (`bash -s < SwanTorrentDetectCapture.sh`, no args).
+# This driver always passes probeTime explicitly instead.
+#
+# `SwanTorrentReportFormat` has no `--format`/`--skip-*` support of its
+# own (one single always-markdown "**DHT Detections**" section, in
+# either its `--dht-probe` or `--dht-round` mode) --
+# RemoteSwanTools.fn.sh's own arg-validation rejects `--format text` and
+# any `--skip-*` flag for `--torrent-detect-report` before this function
+# is ever called, rather than faking support for them here. `--top` IS
+# honored, by this include, as a pre-formatter row cap (see below) --
+# `SwanTorrentReportFormat` itself has no length-cap concept.
+#
+# `--monitor <retentionDays>` turns this otherwise-stateless single
+# probe into a read-merge-write step against a small local state
+# directory: `$MMDAPP/.local/temp/setup.machine-mvpn/torrent-monitor/`.
+# Both this driver's own account-table and the routine's own are now
+# keyed by resolved swan_id (see the identity-resolution note above),
+# but they still stay in separate subdirectories: the routine's own
+# sweep may be running concurrently against the very same file
+# basenames in its own directory, and a second writer sharing that
+# directory risks a real read/write race. Same file basenames are still
+# used inside this driver's own subdirectory (`account-table.tsv`,
+# `dht-report-count`, `round-<N>/`) so the shape stays recognizable,
+# just isolated from the routine's own copies.
+#
+# SwanTorrentDetect <SWAN_LIB_DIR> <probeTime> <reportMode:true|false> <taskList> [--top <N>] [--monitor <retentionDays>]
+#   SWAN_LIB_DIR    absolute path to this capability's own sh-lib dir.
+#   probeTime       tcpdump capture-duration seconds, passed through to
+#                   SwanTorrentDetectCapture.sh as its own $1 (driver
+#                   default: 45; the routine's own bare invocation keeps
+#                   defaulting to 50, unaffected by this driver's own
+#                   default).
+#   reportMode      "true": run SwanTorrentReportFormat (--dht-probe, or
+#                   --dht-round when --monitor is also given) and print
+#                   the formatted report. "false": print the raw
+#                   per-account aggregate TSV rows to stdout instead --
+#                   the --torrent-detect (no "-report") base variant's
+#                   own output.
+#   taskList        newline-separated "<project-name>\t<host:port>"
+#                   rows, already resolved by the caller.
+#   --top <N>       optional: caps the number of account rows kept
+#                   (both reportMode=true and =false), ranked by
+#                   descending distinct-hash count then account id for a
+#                   stable tie-break. Unset: no cap.
+#   --monitor <retentionDays>
+#                   optional: still exactly one probe -- no internal
+#                   loop, no sleep, no signal handling. Before this
+#                   round's own output is printed, merges it into the
+#                   persisted `account-table.tsv` (union of hashes seen
+#                   per account, last-seen timestamp updated for
+#                   accounts this round actually confirmed), advances
+#                   `dht-report-count`, saves this round's own raw
+#                   output under `round-<N>/` with a `DONE` marker
+#                   written last, then deletes any `round-<N>/`
+#                   directory older than <retentionDays> days. Repeated
+#                   invocation (an external cron/agent loop calling this
+#                   flag again and again) is what accumulates history --
+#                   this driver never re-invokes itself. Report mode
+#                   then reads this same accumulated table (never just
+#                   this round's fresh rows alone), so each account's
+#                   hash list keeps growing across rounds instead of
+#                   resetting every round.
+SwanTorrentDetect(){
+	set -e
+
+	local SWAN_LIB_DIR="$1" probeTime="$2" reportMode="$3" taskList="$4"; shift 4
+
+	local top="" monitorRetentionDays=""
+	while [ "$#" -gt 0 ] ; do
+		case "$1" in
+			--top) top="$2"; shift 2 ;;
+			--monitor) monitorRetentionDays="$2"; shift 2 ;;
+			*) echo "SwanTorrentDetect: unknown argument: $1" >&2; return 2 ;;
+		esac
+	done
+
+	if [ -z "$taskList" ] ; then
+		echo "SwanTorrentDetect: No swan-node targets selected." >&2
+		return 1
+	fi
+
+	local probeStartDate="$(date +%s)"
+	local workDir
+	workDir="$(mktemp -d)"
+	trap 'rm -rf "$workDir"' RETURN
+
+	local projectName sshTarget sshHost sshPort safeName sshPid watchdogPid
+	printf '%s\n' "$taskList" > "$workDir/task-list.tsv"
+	# Every backgrounded ssh leg gets its own watchdog, sibling to this
+	# leg's own capture window -- a slow-to-terminate leg (DNS resolution
+	# stalling before ConnectTimeout even starts counting, a remote hang,
+	# ssh's own teardown) would otherwise balloon this whole round's wall
+	# time past --probe-time with no bound at all, as live-confirmed this
+	# pass (a 15s --probe-time run actually took 59s). No `timeout` binary
+	# dependency here -- confirmed missing on at least one real execution
+	# host this pass -- so the watchdog is a plain `sleep`+`kill` pair
+	# instead, universally available.
+	#
+	# Critically: each ssh leg's own PID is `wait`-ed individually below,
+	# immediately followed by killing that leg's own watchdog -- a bare
+	# `wait` (no PID argument) blocks for every backgrounded job
+	# including the watchdogs themselves, which always sleep their own
+	# full duration regardless of whether the ssh job they guard already
+	# exited on its own. Without this explicit per-leg wait+kill, the
+	# watchdog stops being a ceiling and becomes a floor instead --
+	# live-confirmed this pass: an early first attempt at this fix always
+	# took exactly probeTime+ceiling even when the real ssh capture
+	# finished in well under half that.
+	#
+	# Slack is 60s, not a smaller value. `SwanTorrentDetectCapture.sh`
+	# now pipes each interface's `tcpdump -xx` straight into its own perl
+	# parse instance, so most parse work overlaps the still-running
+	# `probeTime` capture window instead of tailing fully after it (see
+	# that script's own header for the real before/after timing that
+	# fix produced) -- the identity-resolution setup (~2s) plus whatever
+	# residual parse work doesn't finish until the capture itself ends
+	# is what's left in the post-capture tail now, real but small on
+	# every fleet node observed since that fix landed (probeTime+1-3s).
+	# 60s slack stays generous rather than being tightened down to match
+	# that small residual, since it costs nothing on a normal run (the
+	# per-leg wait above returns the moment the real work finishes) and
+	# still needs to comfortably outlast a genuine hang (which runs into
+	# minutes, not tens of seconds, per the DNS-stall case above) with
+	# real margin against whatever residual tail a future busier node or
+	# capture window might add.
+	local sshWatchdogSecs=$((probeTime + 60))
+	local pending=""
+	# Read from a file, not a pipe -- same subshell/job-table reason as
+	# SwanActivityProbe's own identical loop; see that include's header.
+	while read -r projectName sshTarget ; do
+		sshHost="${sshTarget%%:*}"
+		sshPort="${sshTarget##*:}"
+		safeName="${projectName//\//_}"
+		( ssh -p "$sshPort" -o ConnectTimeout=5 -o BatchMode=yes "root@$sshHost" bash -s -- "$probeTime" < "$SWAN_LIB_DIR/SwanTorrentDetectCapture.sh" \
+			> "$workDir/$safeName.torrent.out" 2>"$workDir/$safeName.torrent.err" ) &
+		sshPid=$!
+		( sleep "$sshWatchdogSecs"; kill -9 "$sshPid" 2>/dev/null ) &
+		watchdogPid=$!
+		pending="$pending $sshPid:$watchdogPid"
+	done < "$workDir/task-list.tsv"
+	local entry
+	for entry in $pending ; do
+		sshPid="${entry%%:*}"; watchdogPid="${entry#*:}"
+		# `|| true` on every one of these: this function runs under `set
+		# -e`, and unlike a bare `wait` (which always returns 0 regardless
+		# of the waited job's own exit status), `wait <pid>` returns that
+		# job's real exit status -- a killed watchdog legitimately exits
+		# via SIGTERM (143), and ssh itself may legitimately exit nonzero
+		# too. Without `|| true` here, `set -e` would abort this whole
+		# function mid-loop on the very first such nonzero status,
+		# skipping every remaining leg's own cleanup and the report/output
+		# entirely -- a real bug this pass found and fixed live (the
+		# first version of this fix hung/aborted with no output at all).
+		wait "$sshPid" 2>/dev/null || true
+		# ssh already exited (naturally or via the watchdog's own kill) --
+		# the watchdog has done its job either way, so reap it now instead
+		# of leaving it to sleep out its own full duration.
+		kill "$watchdogPid" 2>/dev/null || true
+		wait "$watchdogPid" 2>/dev/null || true
+	done
+
+	: > "$workDir/torrent-merged.tsv"
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		[ -s "$workDir/$safeName.torrent.out" ] || continue
+		cat "$workDir/$safeName.torrent.out"
+	done >> "$workDir/torrent-merged.tsv"
+
+	# Per-node failure surfacing -- UNCONDITIONAL, one node at a time,
+	# same real bug SwanActivityProbe.include's own identical block fixes
+	# (a single node's real ssh failure, e.g. "Host key verification
+	# failed" against a stray non-mesh host over-matched by a keyword
+	# selector, must never be silently swallowed just because other nodes
+	# succeeded or because zero-DHT-rows is a normal overall outcome
+	# here). This runs every time, ahead of the "genuinely nothing at
+	# all" block below, which stays for the normal-empty-probe framing.
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		if [ ! -s "$workDir/$safeName.torrent.out" ] && [ -s "$workDir/$safeName.torrent.err" ] ; then
+			echo "SwanTorrentDetect: ⚠️  WARNING: $projectName ($sshTarget) returned nothing:" >&2
+			sed 's/^/    /' "$workDir/$safeName.torrent.err" >&2
+		fi
+	done
+
+	if [ ! -s "$workDir/torrent-merged.tsv" ] ; then
+		# Empty is a NORMAL outcome here, unlike SwanActivityProbe's own
+		# equivalent check -- a clean probe with genuinely zero DHT
+		# activity produces exactly this (SwanTorrentDetectCapture.sh
+		# exits 0 with no rows). Per-node .torrent.err is still surfaced
+		# below so a real all-nodes ssh/capture failure is still visible,
+		# but this is not treated as a hard error -- no separate
+		# explanatory line here (removed per the human-owner's own "extra
+		# garbage" call), since a real failure is already covered by the
+		# per-node ⚠️ WARNING loop above and by this same loop's own
+		# per-node error dump below.
+		echo "$taskList" | while read -r projectName sshTarget ; do
+			safeName="${projectName//\//_}"
+			[ -s "$workDir/$safeName.torrent.err" ] || continue
+			echo "SwanTorrentDetect:   $projectName ($sshTarget):" >&2
+			sed 's/^/    /' "$workDir/$safeName.torrent.err" >&2
+		done
+	fi
+
+	# Group SwanTorrentDetectCapture.sh's own raw resolved
+	# "<swan_id>\tDHT_CONFIRMED\t<ip>\t<node>\t<method>" /
+	# "<swan_id>\tHASH:<hex>\t<ip>\t<node>\t<method>" rows into one row
+	# per account:
+	#   <swan_id>\t<probe-timestamp-utc>\t<hashes_csv>
+	# (hashes_csv empty when only DHT_CONFIRMED, no HASH, was seen for
+	# that account) -- the exact 3-column shape SwanTorrentReportFormat's
+	# own --dht-probe/--dht-round modes expect. A trailing 4th column
+	# (distinct-hash count) rides along only for the --top ranking below.
+	# tunnel_ip/node/method (SwanTorrentDetectGroup.awk's own columns
+	# 5-7) ride alongside too, in torrent-agg-full.tsv below, for a
+	# caller needing the identity-resolution detail SwanTorrentReportFormat
+	# itself never sees (e.g. keeper-ndm.swan-torrent-watch.routine's own
+	# new-detection-report/resolve-identity steps).
+	local probeTimestamp
+	probeTimestamp="$(date -u +"%H:%M UTC")"
+	# Grouping logic: SwanTorrentDetectGroup.awk -- see that file's own
+	# header for its output shape.
+	awk -F'\t' -v OFS='\t' -v ts="$probeTimestamp" -f "$SWAN_LIB_DIR/SwanTorrentDetectGroup.awk" \
+		"$workDir/torrent-merged.tsv" | sort -t $'\t' -k4,4rn -k1,1 > "$workDir/torrent-agg-ranked.tsv"
+
+	if [ -n "$top" ] ; then
+		head -n "$top" "$workDir/torrent-agg-ranked.tsv" > "$workDir/torrent-agg-ranked.tsv.tmp" \
+			&& mv "$workDir/torrent-agg-ranked.tsv.tmp" "$workDir/torrent-agg-ranked.tsv"
+	fi
+
+	cut -f1-3 "$workDir/torrent-agg-ranked.tsv" > "$workDir/torrent-agg.tsv"
+	cut -f1-3,5-7 "$workDir/torrent-agg-ranked.tsv" > "$workDir/torrent-agg-full.tsv"
+
+	if [ -n "$monitorRetentionDays" ] ; then
+		# SwanMonitorNextRound/SwanMonitorPruneRounds are expected already
+		# sourced by the caller (RemoteSwanTools.fn.sh does this before
+		# calling this function) -- never sourced from in here: this
+		# function's own `trap ... RETURN` (set above) fires on ANY
+		# sourced-script completion, so sourcing something from inside this
+		# function's body would delete $workDir mid-run. See
+		# RemoteSwanTools.fn.sh's own comment at its source line for why.
+		local stateDir="$MMDAPP/.local/temp/setup.machine-mvpn/torrent-monitor"
+		mkdir -p "$stateDir"
+		local accountTable="$stateDir/account-table.tsv"
+		[ -f "$accountTable" ] || : > "$accountTable"
+		# Merge this round's rows into the persisted table: an IP not seen
+		# this round keeps its prior last-seen/hashes untouched; an IP seen
+		# this round gets this round's timestamp, and its hash set becomes
+		# the union of old+new (same seenHash dedup idiom as the grouping
+		# awk above, extended across old+new instead of within one round).
+		# Merge logic: SwanTorrentMergeAccountTable.awk -- see that file's
+		# own header for the union/carry-forward semantics.
+		awk -F'\t' -v OFS='\t' -f "$SWAN_LIB_DIR/SwanTorrentMergeAccountTable.awk" \
+			"$accountTable" "$workDir/torrent-agg.tsv" > "$stateDir/account-table.tsv.new" \
+			&& mv "$stateDir/account-table.tsv.new" "$accountTable"
+
+		local roundN
+		roundN="$(SwanMonitorNextRound "$stateDir" "dht-report-count")"
+		mkdir -p "$stateDir/round-$roundN"
+		cp "$workDir/torrent-agg.tsv" "$stateDir/round-$roundN/torrent-agg.tsv"
+		: > "$stateDir/round-$roundN/DONE"
+		SwanMonitorPruneRounds "$stateDir" "$monitorRetentionDays"
+	fi
+
+	if [ "$reportMode" = true ] ; then
+		if [ -n "$monitorRetentionDays" ] ; then
+			# --monitor: report from the accumulated, cross-round-merged
+			# account-table.tsv (built just above), never this round's own
+			# fresh torrent-agg.tsv alone -- per the human-owner's own
+			# verbatim spec, each account's hash list must accumulate
+			# across monitor rounds (persisted state), not reset every
+			# round. $roundN/$accountTable are set in the `-n
+			# "$monitorRetentionDays"` block above.
+			SwanTorrentReportFormat --dht-round "$roundN" "$accountTable"
+		else
+			# No --monitor: a single, fully stateless probe -- plain
+			# "DHT detection:" header, no round number at all (a round
+			# number implies persisted monitor state this mode doesn't
+			# have).
+			SwanTorrentReportFormat --dht-probe "$workDir/torrent-agg.tsv"
+		fi
+	else
+		cat "$workDir/torrent-agg-full.tsv"
+	fi
+
+	echo "SwanTorrentDetect: All done. Took: $( echo "$(date +%s)-$probeStartDate" | bc ) seconds." >&2
+}
+
+# SwanTorrentReportFormat -- final-stage formatter, folded in from the
+#   retired standalone `watch-torrent-report-format.sh` -- this
+#   function is now the single source of truth, called by both
+#   SwanTorrentDetect (above) and
+#   `keeper-ndm.swan-torrent-watch.routine`'s own
+#   **new-detection-report**/**round-summary-report**/**close-out**
+#   steps. Turns already-reduced DHT confirmation data into Slack-ready
+#   markdown, pre-split into `# MD-Section-Headers` sections so the
+#   calling agent/session can relay the output directly without
+#   re-parsing or reformatting it. `*bold*`/`_italic_` throughout is
+#   Slack markdown, not literal asterisks/underscores in the rendered
+#   message.
+#
+# Modes (repeatable/combinable in one invocation; each appends its own
+# section, blank-line separated, in the order given):
+#   SwanTorrentReportFormat --dht-probe <dht-rows.tsv>
+#       -> "**DHT Detections**" -- the plain, single-probe report (no
+#       `--monitor`, no persisted round state): a bare "DHT detection:"
+#       header line, then the same per-account body as --dht-round
+#       below. dht-rows.tsv columns (3): account_id  last_seen_utc
+#       hashes_csv (hashes_csv empty: that account's own bullet list is
+#       simply omitted -- no placeholder text).
+#   SwanTorrentReportFormat --dht-round <round-number> <dht-rows.tsv>
+#       -> "**DHT Detections**" -- the compact recurring `--monitor`
+#       round report, headed by the bold round number and current UTC
+#       time. dht-rows.tsv here is expected to be the accumulated,
+#       cross-round-merged account-table (never a single round's own
+#       fresh rows alone) -- each account's own hash list is meant to
+#       accumulate across monitor rounds, per the human-owner's own
+#       verbatim spec, not reset every round. Same column shape as
+#       --dht-probe above.
+#   SwanTorrentReportFormat --dht-new <account_id> <tunnel_ip> <node> <method> [info_hash...]
+#       -> "# New Detection" -- the detailed one-time first-seen /
+#       new-hash-for-known-account report, always separate from the
+#       compact round list.
+#   SwanTorrentReportFormat --closeout <summary-text> <stop-reason>
+#       -> "# Close-Out" -- run-ending summary section.
+#
+# Output: stdout only, ready to relay as-is.
+SwanTorrentReportFormat(){
+	set -e
+
+	# Namespaced helpers (never bare do_dht_round/do_dht_new/do_closeout)
+	# -- this file is sourced into a shared shell alongside
+	# SwanActivityProbe.include and others, so a generic global name here
+	# would risk colliding with a sibling include's own helper.
+	#
+	# Shared per-account body renderer for both --dht-probe and
+	# --dht-round -- one `- \`account\`: **_last-seen_**` line per
+	# account, followed by that account's own hash bullet sub-list only
+	# when it actually has one (an account with nothing captured this
+	# round/table just gets no sub-list at all -- never a placeholder
+	# line; the retired "(none captured)"/"Continuing." filler text was
+	# never part of the human-owner's own verbatim report shape and is
+	# not reproduced here).
+	_swanTorrentDhtBody() {
+		local tsv="$1"
+		local any=false
+		while IFS=$'\t' read -r acct last hashes; do
+			[ -z "${acct:-}" ] && continue
+			any=true
+			printf -- '- `%s`: **_%s_**\n' "$acct" "$last"
+			if [ -n "${hashes:-}" ]; then
+				IFS=',' read -ra hs <<<"$hashes"
+				for h in "${hs[@]}"; do
+					printf -- '  - %s\n' "$h"
+				done
+			fi
+		done < "$tsv"
+		# A friendly one-liner for the genuinely-empty case, in the report
+		# body itself (not the retired stderr-only "no swan node returned
+		# any DHT rows..." disclaimer this session already removed) --
+		# still never the retired "(none captured)"/"Continuing." filler.
+		[ "$any" = true ] || echo "_No DHT activity detected this probe._"
+	}
+
+	_swanTorrentDhtProbe() {
+		local tsv="$1"
+		echo "**DHT Detections**"
+		echo "DHT detection:"
+		_swanTorrentDhtBody "$tsv"
+	}
+
+	_swanTorrentDhtRound() {
+		local round="$1" tsv="$2" now
+		now=$(date -u +"%H:%M UTC")
+		echo "**DHT Detections**"
+		echo "Round **${round}** (${now}) -- last DHT detection:"
+		_swanTorrentDhtBody "$tsv"
+	}
+
+	_swanTorrentDhtNew() {
+		local acct="$1" ip="$2" node="$3" method="$4"; shift 4
+		echo "# New Detection"
+		echo
+		printf -- '`%s` first-seen -- tunnel `%s` on `%s`, via %s\n' "$acct" "$ip" "$node" "$method"
+		if [ "$#" -gt 0 ]; then
+			echo
+			echo "info_hash:"
+			for h in "$@"; do printf -- '- %s\n' "$h"; done
+		fi
+	}
+
+	_swanTorrentCloseout() {
+		local summary="$1" reason="$2"
+		echo "# Close-Out"
+		echo
+		echo "$summary"
+		echo
+		printf -- 'Stop reason: %s\n' "$reason"
+	}
+
+	local SECTIONS=()
+	while [ "$#" -gt 0 ] ; do
+		case "$1" in
+			--dht-probe)
+				local tsv="$2"; shift 2
+				SECTIONS+=("$(_swanTorrentDhtProbe "$tsv")")
+				;;
+			--dht-round)
+				local round="$2" tsv="$3"; shift 3
+				SECTIONS+=("$(_swanTorrentDhtRound "$round" "$tsv")")
+				;;
+			--dht-new)
+				local acct="$2" ip="$3" node="$4" method="$5"; shift 5
+				# Plain space-joined string, not a bash array -- an empty bash 3.2
+				# array under `set -u` throws "unbound variable" on `"${arr[@]}"`
+				# (fixed in bash 4.4+, but this can't assume a modern bash is what
+				# runs it). info_hash values are hex digests, so word-splitting on
+				# unquoted expansion below is safe.
+				local hashes=""
+				while [ "$#" -gt 0 ] ; do
+					case "$1" in --dht-probe|--dht-round|--dht-new|--closeout) break ;; esac
+					hashes="$hashes $1"; shift
+				done
+				SECTIONS+=("$(_swanTorrentDhtNew "$acct" "$ip" "$node" "$method" $hashes)")
+				;;
+			--closeout)
+				local summary="$2" reason="$3"; shift 3
+				SECTIONS+=("$(_swanTorrentCloseout "$summary" "$reason")")
+				;;
+			*)
+				echo "SwanTorrentReportFormat: unknown flag: $1" >&2
+				return 2
+				;;
+		esac
+	done
+
+	local first=1 s
+	for s in "${SECTIONS[@]:-}"; do
+		[ -z "$s" ] && continue
+		[ "$first" -eq 0 ] && echo
+		echo "$s"
+		first=0
+	done
+}

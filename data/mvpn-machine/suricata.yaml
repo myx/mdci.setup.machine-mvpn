@@ -1,0 +1,51 @@
+%YAML 1.1
+---
+default-log-dir: /var/log/suricata/
+pid-file: /var/run/suricata.pid
+
+logging:
+  default-log-level: notice
+  outputs:
+    - console:
+        enabled: no
+    - file:
+        enabled: yes
+        level: info
+        filename: /var/log/suricata/suricata.log
+
+vars:
+  address-groups:
+    HOME_NET: "[@MVPN_DETECTOR_HOME_NET@]"
+    EXTERNAL_NET: "!$HOME_NET"
+  port-groups:
+    HTTP_PORTS: "80"
+    SHELLCODE_PORTS: "!80"
+default-rule-path: /usr/local/etc/suricata/rules
+rule-files:
+  - bt.rules
+runmode: workers
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: eve.json
+      rotate-interval: day
+      types:
+        - alert:
+            payload: no
+            packet: no
+            metadata: no
+            tagged-packets: no
+  - stats:
+      enabled: yes
+      filename: stats.log
+      interval: 30
+      append: no
+  - fast:
+      enabled: no
+threshold-file: /usr/local/etc/suricata/threshold.conf
+
+app-layer:
+  protocols:
+    bittorrent-dht:
+      enabled: yes

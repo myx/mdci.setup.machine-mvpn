@@ -1,0 +1,943 @@
+#!/usr/bin/env bash
+# ^^^ for syntax checking in the editor only
+#
+# Local-side orchestration for the general-purpose swan-mesh
+# account-activity capability, sourced by
+# sh-scripts/RemoteSwanTools.fn.sh's own `--activity-probe[-report]`
+# and `--runtime-status[-report]` subcommands. Defines SwanActivityProbe,
+# SwanRuntimeStatus, SwanActivityAggregate, and SwanActivityReportFormat
+# -- sourcing this file performs no capture of its own, matching this
+# team's own `.include` convention (e.g. SystemContext.include).
+#
+# Two distinct capture subcommands, one shared aggregate/report layer:
+# `--activity-probe[-report]` (SwanActivityProbe) pairs the
+# instantaneous daemon-state read below with a real, timed
+# `SwanActivityTransportCapture.sh` packet-observation window on
+# every node, reconciling "Most Hosts"/"Most Flows"/"Most Traffic" and
+# "By Protocol"'s own CLIENT_IN group against what was genuinely
+# observed crossing the wire this probe.
+# `--runtime-status[-report]` (SwanRuntimeStatus) is the cheaper,
+# daemon-state-only alternative -- "readily-available counters, NOT a
+# timed probe" -- with no packet-capture window at all. A distinct data
+# source/subcommand, not a lighter mode of the other.
+#
+# Owns the local orchestration that used to live inline in the retired
+# standalone `RemoteSwanActivityReport.fn.sh`, plus the aggregate and
+# report-format logic that used to live in the now-retired standalone
+# `watch-activity-aggregate.sh`/`watch-activity-report-format.sh`
+# scripts: ssh capture dispatch to every selected swan node (one
+# connection per node, in parallel across nodes), node-tagged merge,
+# `SwanActivityAggregate` (below), then `SwanActivityReportFormat`
+# (below) when a formatted report is wanted. These two functions are
+# now this capability's own single source of truth for aggregate/
+# report-format behavior -- both this driver and
+# `keeper-ndm.swan-activity-watch.routine`'s own **activity-report**
+# step call them directly (source-guard: `type SwanActivityAggregate
+# >/dev/null 2>&1 || . "$SWAN_LIB_DIR/SwanActivityProbe.include"`)
+# instead of each invoking its own copy of a standalone script. The two
+# former standalone scripts are retired.
+#
+# One ssh connection per node, not two: `SwanActivityProbe` pipes in
+# `SwanActivityCombinedCapture.sh`, which runs `SwanActivityCapture.sh`'s
+# own body (daemon-state leg) and `SwanActivityTransportCapture.sh`'s
+# own body (transport-capture leg) as two backgrounded subshells on the
+# remote node itself, waits for both, then emits one sentinel-delimited
+# stream so this function can demux it right back into the same per-leg
+# `.activity.out`/`.activity.err`/`.transport.out`/`.transport.err`
+# files it always produced -- see `SwanActivityCombinedCapture.sh`'s own
+# header for the full demux contract. Human-owner's own complaint that
+# drove this, verbatim: "WHY TWICE? CONNECT ONCE AND RUN IN PARALLEL AND
+# PREPROCESS ON REMOTE HOST - RETURN PREPROCESSED."
+# `SwanActivityCapture.sh`/`SwanActivityTransportCapture.sh` themselves
+# are unaffected and stay standalone, unchanged -- each is still piped
+# in on its own elsewhere: `SwanRuntimeStatus` (below) pipes in
+# `SwanActivityCapture.sh` alone (nothing to combine, already one
+# connection), and `keeper-ndm.swan-activity-watch.routine`'s own
+# round-capture step invokes both remote scripts directly, independent
+# of this driver.
+#
+# `SwanActivityCapture.sh`'s own leg is an instantaneous daemon-state
+# read (WG/AWG dump, strongSwan SA list -- already-maintained state, not
+# a timed packet capture; see that script's own header), so the
+# probeTime argument below does not apply to it at all -- it is passed
+# through only to `SwanActivityTransportCapture.sh`'s own `$1` (via
+# `SwanActivityCombinedCapture.sh`'s own `$1`), as that script's real
+# tcpdump capture-duration window (same role probeTime plays for
+# torrent-detect's own tcpdump window). Each node's own single ssh
+# connection still gets a short, fixed ConnectTimeout (5s, matching
+# SwanTorrentDetect.include's own convention) -- ConnectTimeout only
+# bounds how long ssh waits to establish the connection itself, so tying
+# it to probeTime made an unreachable node (no route to host, etc.) hang
+# for the full probe window just to fail the handshake, instead of
+# failing fast. This distinction is also documented in
+# RemoteSwanTools.fn.sh's own --help text.
+#
+# `monitorRetentionDays` (empty string: not monitoring) gives this
+# otherwise fully stateless single probe a small persisted footprint.
+# Same still-one-probe semantics as SwanTorrentDetect.include's own
+# `--monitor` (no internal loop, no sleep, no signal handling): only
+# what this single probe persists changes. This capability's own
+# routine (`keeper-ndm.swan-activity-watch.routine`) is explicit that
+# every ranking is scored from one probe's own snapshot alone, with no
+# cross-round accumulation of any kind -- so, unlike torrent-detect's
+# `account-table.tsv` merge, there is nothing here to merge across
+# rounds. Monitoring this capability only saves this round's own
+# aggregate output under `round-<N>/` (with a `DONE` marker) and prunes
+# old rounds by date -- to
+# `$MMDAPP/.local/temp/setup.machine-mvpn/activity-monitor/`,
+# this capability's own state directory, never shared with torrent-detect's.
+#
+# SwanActivityProbe <SWAN_LIB_DIR> <probeTime> <reportMode:true|false> <taskList> <monitorRetentionDays> [reportArgs...]
+#   SWAN_LIB_DIR    absolute path to this capability's own sh-lib dir.
+#   probeTime       SwanActivityTransportCapture.sh's own real tcpdump
+#                   capture-duration window, seconds (driver default:
+#                   45) -- NOT an ssh ConnectTimeout (each node's own
+#                   single ssh connection has a short fixed 5s
+#                   ConnectTimeout instead; see the header note above
+#                   this function for why).
+#   reportMode      "true": run SwanActivityReportFormat --activity and
+#                   print the formatted report. "false": print the raw
+#                   AGG_* aggregate rows to stdout instead (no report
+#                   formatting) -- the --activity-probe (no "-report")
+#                   base variant's own output.
+#   taskList        newline-separated "<project-name>\t<host:port>"
+#                   rows, already resolved by the caller (same shape
+#                   `ListDistroProvides --filter-own-provides-column
+#                   deploy-ssh-target:` produces).
+#   monitorRetentionDays
+#                   empty string: not monitoring, fully stateless as
+#                   before. Non-empty: persists this round's own
+#                   aggregate output (see header note above) and prunes
+#                   `round-<N>/` directories older than this many days.
+#   reportArgs...   passed through verbatim to SwanActivityReportFormat
+#                   when reportMode is true (e.g. --top 10 --format
+#                   text); ignored otherwise.
+SwanActivityProbe(){
+	set -e
+
+	local SWAN_LIB_DIR="$1" probeTime="$2" reportMode="$3" taskList="$4" monitorRetentionDays="$5"; shift 5
+	local reportArgs="$*"
+
+	if [ -z "$taskList" ] ; then
+		echo "SwanActivityProbe: No swan-node targets selected." >&2
+		return 1
+	fi
+
+	local probeStartDate="$(date +%s)"
+	local workDir
+	workDir="$(mktemp -d)"
+	trap 'rm -rf "$workDir"' RETURN
+
+	local projectName sshTarget sshHost sshPort safeName
+	printf '%s\n' "$taskList" > "$workDir/task-list.tsv"
+	# Read from a file, not a pipe: piping into this loop would run it in a
+	# subshell, so the "&" jobs below would belong to that subshell's own
+	# job table -- it exits the moment the loop finishes launching them,
+	# orphaning the still-running ssh sessions, and the "wait" after this
+	# loop would then have nothing of its own left to wait for and return
+	# immediately instead of waiting out the captures.
+	#
+	# One ssh connection per node -- SwanActivityCombinedCapture.sh
+	# backgrounds the daemon-state read and the timed
+	# packet-observation window as two subshells on the remote node
+	# itself, so they still run concurrently there; this subcommand's
+	# own total wall time stays one probe window, not two sequential
+	# ones, exactly as before.
+	#
+	# Each connection gets one watchdog (sleep+kill, no `timeout` binary
+	# dependency -- confirmed missing on at least one real execution
+	# host this pass): a slow-to-terminate connection (DNS resolution
+	# stalling before ConnectTimeout even starts counting, a remote
+	# hang, ssh's own teardown) would otherwise balloon this whole
+	# round's wall time past --probe-time with no bound at all --
+	# live-confirmed this pass on the sibling torrent-detect path (a 15s
+	# --probe-time run actually took 59s). Sized to the longer-running
+	# remote leg (transport-capture, a real tcpdump window) rather than
+	# the near-instant daemon-state leg, since both now share the one
+	# connection: probeTime plus a 60s slack -- live-instrumented
+	# against swan371 (236 accounts, this fleet's own busiest node) on
+	# the sibling torrent-detect path: real post-capture parse time on a
+	# busy node is legitimately large (~14s parsing an 18MB/530K-line
+	# hex dump from just a 10s window there), not an inefficiency in the
+	# parse loop itself -- a 20s slack made the watchdog the thing
+	# actually terminating every run on a busy node rather than a rare
+	# safety fallback, so this connection's own slack matches that fix.
+	#
+	# Critically: each ssh connection's own PID is `wait`-ed
+	# individually below, immediately followed by killing that
+	# connection's own watchdog -- a bare `wait` (no PID argument)
+	# blocks for every backgrounded job including the watchdogs
+	# themselves, which always sleep their own full duration regardless
+	# of whether the ssh job they guard already exited on its own.
+	# Without this explicit per-connection wait+kill, the watchdog stops
+	# being a ceiling and becomes a floor instead -- live-confirmed this
+	# pass: an early first attempt at this fix always took exactly the
+	# watchdog's own ceiling even when the real ssh capture finished in
+	# well under half that.
+	local sshPid watchdogPid
+	local combinedWatchdogSecs=$((probeTime + 60))
+	local pending=""
+	while read -r projectName sshTarget ; do
+		sshHost="${sshTarget%%:*}"
+		sshPort="${sshTarget##*:}"
+		safeName="${projectName//\//_}"
+		( ssh -p "$sshPort" -o ConnectTimeout=5 -o BatchMode=yes "root@$sshHost" bash -s -- "$probeTime" < "$SWAN_LIB_DIR/SwanActivityCombinedCapture.sh" \
+			> "$workDir/$safeName.combined.out" 2>"$workDir/$safeName.combined.err" ) &
+		sshPid=$!
+		( sleep "$combinedWatchdogSecs"; kill -9 "$sshPid" 2>/dev/null ) &
+		watchdogPid=$!
+		pending="$pending $sshPid:$watchdogPid"
+	done < "$workDir/task-list.tsv"
+	local entry
+	for entry in $pending ; do
+		sshPid="${entry%%:*}"; watchdogPid="${entry#*:}"
+		wait "$sshPid" 2>/dev/null || true
+		kill "$watchdogPid" 2>/dev/null || true
+		wait "$watchdogPid" 2>/dev/null || true
+	done
+
+	# Demux each node's single combined stream back into the same
+	# per-leg files this function has always consumed from here down --
+	# see SwanActivityCombinedCapture.sh's own header for the sentinel
+	# contract. Absence of the daemon-leg BEGIN sentinel on stdout means
+	# SwanActivityCombinedCapture.sh never reached its own final emit
+	# step at all (ssh itself failed to reach/authenticate the node, or
+	# this function's own watchdog killed the session first) -- a
+	# connection-level failure, kept in its own `.connection.err` file
+	# so the warning surfaced below is exactly one line, not the two a
+	# reader would otherwise see for what was really one failed attempt.
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		: > "$workDir/$safeName.activity.out"
+		: > "$workDir/$safeName.activity.err"
+		: > "$workDir/$safeName.transport.out"
+		: > "$workDir/$safeName.transport.err"
+		: > "$workDir/$safeName.connection.err"
+		if grep -q '^###SWAN_COMBINED_DAEMON_STDOUT_BEGIN###$' "$workDir/$safeName.combined.out" 2>/dev/null ; then
+			awk '/^###SWAN_COMBINED_DAEMON_STDOUT_BEGIN###$/{f=1;next} /^###SWAN_COMBINED_DAEMON_STDOUT_END###$/{f=0;next} f' \
+				"$workDir/$safeName.combined.out" > "$workDir/$safeName.activity.out"
+			awk '/^###SWAN_COMBINED_TRANSPORT_STDOUT_BEGIN###$/{f=1;next} /^###SWAN_COMBINED_TRANSPORT_STDOUT_END###$/{f=0;next} f' \
+				"$workDir/$safeName.combined.out" > "$workDir/$safeName.transport.out"
+			awk '/^###SWAN_COMBINED_DAEMON_STDERR_BEGIN###$/{f=1;next} /^###SWAN_COMBINED_DAEMON_STDERR_END###$/{f=0;next} f' \
+				"$workDir/$safeName.combined.err" > "$workDir/$safeName.activity.err"
+			awk '/^###SWAN_COMBINED_TRANSPORT_STDERR_BEGIN###$/{f=1;next} /^###SWAN_COMBINED_TRANSPORT_STDERR_END###$/{f=0;next} f' \
+				"$workDir/$safeName.combined.err" > "$workDir/$safeName.transport.err"
+		else
+			cat "$workDir/$safeName.combined.err" "$workDir/$safeName.combined.out" > "$workDir/$safeName.connection.err" 2>/dev/null
+		fi
+	done
+
+	: > "$workDir/activity-merged.tsv"
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		[ -s "$workDir/$safeName.activity.out" ] || continue
+		awk -v n="$projectName" -F'\t' -v OFS='\t' '{print n,$0}' "$workDir/$safeName.activity.out"
+	done >> "$workDir/activity-merged.tsv"
+
+	# Real packet-observed rows, node-tagging not needed here (already
+	# keyed by resolved swan_id, not by node) -- plain concatenation
+	# across nodes, same as SwanTorrentDetectCapture.sh's own merge.
+	: > "$workDir/transport-merged.tsv"
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		[ -s "$workDir/$safeName.transport.out" ] || continue
+		cat "$workDir/$safeName.transport.out"
+	done >> "$workDir/transport-merged.tsv"
+
+	# Per-node failure surfacing -- UNCONDITIONAL, one node at a time,
+	# regardless of whether other nodes succeeded. Real bug found and
+	# fixed live in an earlier pass: the "no node returned anything"
+	# hard-fail block below only ever ran when EVERY node's own output
+	# was empty -- a single node's real ssh failure (e.g. "Host key
+	# verification failed") was silently swallowed with no indication at
+	# all whenever at least one other node succeeded, since
+	# activity-merged.tsv would still be non-empty overall. That's a
+	# real, consequential gap: a node can be silently missing from a
+	# report with nothing to show for it. Every node gets its own
+	# WARNING line here, every run, whether or not the run as a whole
+	# succeeds -- exactly one line for a connection-level failure (see
+	# the demux step above for why: one physical connection attempt,
+	# one warning, never the two this capability used to print for the
+	# very same failed attempt), or up to two distinct lines only when
+	# the connection itself succeeded but one specific leg still came
+	# back empty with its own diagnostic.
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		if [ -s "$workDir/$safeName.connection.err" ] ; then
+			echo "SwanActivityProbe: ⚠️  WARNING: $projectName ($sshTarget) capture returned nothing:" >&2
+			sed 's/^/    /' "$workDir/$safeName.connection.err" >&2
+		else
+			if [ ! -s "$workDir/$safeName.activity.out" ] && [ -s "$workDir/$safeName.activity.err" ] ; then
+				echo "SwanActivityProbe: ⚠️  WARNING: $projectName ($sshTarget) daemon-state leg returned nothing:" >&2
+				sed 's/^/    /' "$workDir/$safeName.activity.err" >&2
+			fi
+			if [ ! -s "$workDir/$safeName.transport.out" ] && [ -s "$workDir/$safeName.transport.err" ] ; then
+				echo "SwanActivityProbe: ⚠️  WARNING: $projectName ($sshTarget) transport-capture leg returned nothing:" >&2
+				sed 's/^/    /' "$workDir/$safeName.transport.err" >&2
+			fi
+		fi
+	done
+
+	if [ ! -s "$workDir/activity-merged.tsv" ] ; then
+		echo "SwanActivityProbe: ⛔ ERROR: no swan node returned activity data -- every capture failed or was empty; see per-node .activity.err below" >&2
+		echo "$taskList" | while read -r projectName sshTarget ; do
+			safeName="${projectName//\//_}"
+			[ -s "$workDir/$safeName.activity.err" ] || continue
+			echo "SwanActivityProbe:   $projectName ($sshTarget):" >&2
+			sed 's/^/    /' "$workDir/$safeName.activity.err" >&2
+		done
+		set +e ; return 1
+	fi
+	# An empty/missing transport-merged.tsv is NOT treated as a hard
+	# error the way an all-empty daemon-state result is above -- a probe
+	# window with genuinely zero packets crossing an otherwise-idle
+	# account is a normal outcome. SwanActivityAggregate below already
+	# falls back to the daemon-derived per-account entry whenever no
+	# packet-observed rows exist for that account.
+
+	SwanActivityAggregate "$workDir/activity-merged.tsv" "$workDir/transport-merged.tsv" > "$workDir/activity-agg.tsv"
+
+	if [ -n "$monitorRetentionDays" ] ; then
+		# SwanMonitorNextRound/SwanMonitorPruneRounds are expected already
+		# sourced by the caller (RemoteSwanTools.fn.sh does this before
+		# calling this function) -- never sourced from in here: this
+		# function's own `trap ... RETURN` (set above) fires on ANY
+		# sourced-script completion, so sourcing something from inside this
+		# function's body would delete $workDir mid-run. See
+		# RemoteSwanTools.fn.sh's own comment at its source line for why.
+		local stateDir="$MMDAPP/.local/temp/setup.machine-mvpn/activity-monitor"
+		local roundN
+		roundN="$(SwanMonitorNextRound "$stateDir" "round-count")"
+		mkdir -p "$stateDir/round-$roundN"
+		cp "$workDir/activity-agg.tsv" "$stateDir/round-$roundN/activity-agg.tsv"
+		: > "$stateDir/round-$roundN/DONE"
+		SwanMonitorPruneRounds "$stateDir" "$monitorRetentionDays"
+	fi
+
+	if [ "$reportMode" = true ] ; then
+		SwanActivityReportFormat --activity "$workDir/activity-agg.tsv" $reportArgs
+	else
+		cat "$workDir/activity-agg.tsv"
+	fi
+
+	echo "SwanActivityProbe: All done. Took: $( echo "$(date +%s)-$probeStartDate" | bc ) seconds." >&2
+}
+
+# SwanRuntimeStatus <SWAN_LIB_DIR> <probeTime> <reportMode:true|false> <taskList> [reportArgs...]
+#   The "readily-available counters, NOT a timed probe" subcommand
+#   (--runtime-status[-report]) -- daemon-state-only, via
+#   SwanActivityCapture.sh alone, with no
+#   SwanActivityTransportCapture.sh leg and no tcpdump window of any
+#   kind. A distinct data source from SwanActivityProbe (above), not a
+#   lighter mode of it: AGG_DIRECTIONS/AGG_CONNECTIONS reported here are
+#   the daemon-state's own structural 1-host/1-flow-per-active-session
+#   figures (see SwanActivityAggregate's own header below) -- exactly
+#   the limitation SwanActivityProbe's own transport-capture leg exists
+#   to reconcile. This subcommand deliberately never pays that leg's own
+#   capture-window cost, trading accuracy for speed.
+#
+#   Arguments/behavior otherwise identical to SwanActivityProbe, minus
+#   monitorRetentionDays/--monitor support (not offered for this
+#   subcommand). probeTime is accepted here only for calling-convention
+#   symmetry with SwanActivityProbe -- this subcommand's one ssh leg
+#   (SwanActivityCapture.sh) is neither a timed capture nor tied to
+#   probeTime for its own ConnectTimeout (a short fixed 5s, same as
+#   every other leg in this file -- see SwanActivityProbe's own header
+#   for why ConnectTimeout must never be tied to probeTime), so probeTime
+#   itself goes unused in this function's body.
+SwanRuntimeStatus(){
+	set -e
+
+	local SWAN_LIB_DIR="$1" probeTime="$2" reportMode="$3" taskList="$4"; shift 4
+	local reportArgs="$*"
+
+	if [ -z "$taskList" ] ; then
+		echo "SwanRuntimeStatus: No swan-node targets selected." >&2
+		return 1
+	fi
+
+	local probeStartDate="$(date +%s)"
+	local workDir
+	workDir="$(mktemp -d)"
+	trap 'rm -rf "$workDir"' RETURN
+
+	local projectName sshTarget sshHost sshPort safeName sshPid watchdogPid
+	printf '%s\n' "$taskList" > "$workDir/task-list.tsv"
+	# Read from a file, not a pipe -- same subshell/job-table reason as
+	# SwanActivityProbe's own identical loop; see that function's header.
+	# Fixed 20s watchdog (sleep+kill, no `timeout` binary dependency) --
+	# same reasoning as SwanActivityProbe's own identical daemon-state
+	# leg watchdog above: this leg has no capture duration of its own, so
+	# there's no probeTime to bound it by, but it still needs a hard
+	# ceiling independent of `wait`'s own unbounded block. Each ssh leg's
+	# own PID is `wait`-ed individually, immediately followed by killing
+	# that leg's own watchdog -- see SwanActivityProbe's own identical
+	# comment above for why a bare `wait` alone turns the watchdog into a
+	# floor instead of a ceiling (live-confirmed this pass).
+	local daemonWatchdogSecs=20
+	local pending=""
+	while read -r projectName sshTarget ; do
+		sshHost="${sshTarget%%:*}"
+		sshPort="${sshTarget##*:}"
+		safeName="${projectName//\//_}"
+		( ssh -p "$sshPort" -o ConnectTimeout=5 -o BatchMode=yes "root@$sshHost" bash -s < "$SWAN_LIB_DIR/SwanActivityCapture.sh" \
+			> "$workDir/$safeName.activity.out" 2>"$workDir/$safeName.activity.err" ) &
+		sshPid=$!
+		( sleep "$daemonWatchdogSecs"; kill -9 "$sshPid" 2>/dev/null ) &
+		watchdogPid=$!
+		pending="$pending $sshPid:$watchdogPid"
+	done < "$workDir/task-list.tsv"
+	local entry
+	for entry in $pending ; do
+		sshPid="${entry%%:*}"; watchdogPid="${entry#*:}"
+		wait "$sshPid" 2>/dev/null || true
+		kill "$watchdogPid" 2>/dev/null || true
+		wait "$watchdogPid" 2>/dev/null || true
+	done
+
+	: > "$workDir/activity-merged.tsv"
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		[ -s "$workDir/$safeName.activity.out" ] || continue
+		awk -v n="$projectName" -F'\t' -v OFS='\t' '{print n,$0}' "$workDir/$safeName.activity.out"
+	done >> "$workDir/activity-merged.tsv"
+
+	# Per-node failure surfacing -- UNCONDITIONAL, same real bug fix as
+	# SwanActivityProbe's own identical block above: a single node's real
+	# ssh failure must never be silently swallowed just because other
+	# nodes succeeded.
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		if [ ! -s "$workDir/$safeName.activity.out" ] && [ -s "$workDir/$safeName.activity.err" ] ; then
+			echo "SwanRuntimeStatus: ⚠️  WARNING: $projectName ($sshTarget) returned nothing:" >&2
+			sed 's/^/    /' "$workDir/$safeName.activity.err" >&2
+		fi
+	done
+
+	if [ ! -s "$workDir/activity-merged.tsv" ] ; then
+		echo "SwanRuntimeStatus: ⛔ ERROR: no swan node returned activity data -- every capture failed or was empty; see per-node .activity.err below" >&2
+		echo "$taskList" | while read -r projectName sshTarget ; do
+			safeName="${projectName//\//_}"
+			[ -s "$workDir/$safeName.activity.err" ] || continue
+			echo "SwanRuntimeStatus:   $projectName ($sshTarget):" >&2
+			sed 's/^/    /' "$workDir/$safeName.activity.err" >&2
+		done
+		set +e ; return 1
+	fi
+
+	SwanActivityAggregate "$workDir/activity-merged.tsv" > "$workDir/activity-agg.tsv"
+
+	if [ "$reportMode" = true ] ; then
+		SwanActivityReportFormat --activity "$workDir/activity-agg.tsv" $reportArgs
+	else
+		cat "$workDir/activity-agg.tsv"
+	fi
+
+	echo "SwanRuntimeStatus: All done. Took: $( echo "$(date +%s)-$probeStartDate" | bc ) seconds." >&2
+}
+
+# SwanActivityAggregate -- local-only, stateless awk aggregation of one
+#   probe's own capture data into the three account rankings
+#   (AGG_DIRECTIONS/AGG_CONNECTIONS/AGG_TRAFFIC) plus the fixed 8-line
+#   AGG_PROTOCOL breakdown. Folded in from the retired standalone
+#   `watch-activity-aggregate.sh` -- this function is now the single
+#   source of truth, called by SwanActivityProbe/SwanRuntimeStatus
+#   (above) and `keeper-ndm.swan-activity-watch.routine`'s own
+#   **activity-report** step.
+#
+# Account-centric, count-based, single-probe-scoped -- no cross-round
+# state, no byte-volume deltas. Human-owner's own framing, verbatim:
+# "section `# Most Hosts` shows top accounts with most unique host
+# connections (ip/ipv6 together) - section `# Most Flows` shows top
+# accounts with most flows (tcp/udp together all seen flows) - section
+# `# Most Traffic` shows top accounts most (rx/tx together sorted,
+# shown separately) traffic". Every ranking is computed strictly from
+# this one probe's own snapshot -- never a configured-peer roster and
+# never a cumulative-since-ever record.
+#
+# Usage: SwanActivityAggregate <daemon-merged.tsv> [transport-merged.tsv]
+# First file (required), 8 columns: entry_node swan_id protocol family
+#   exit_node remote_host rx tx -- one row per (account, protocol,
+#   family) peer actually observed connected/exchanging this probe,
+#   from SwanActivityCapture.sh's own daemon-state read.
+#   entry_node/exit_node/protocol/family ride along on every row but
+#   are not used by AGG_DIRECTIONS/AGG_CONNECTIONS -- kept because
+#   they're already present at zero extra cost.
+# Second file (optional), three row shapes, told apart by literal
+# column 1 rather than column count (all three happen to be 5 columns):
+#   swan_id transport remote_host remote_port bytes -- per-account
+#     packet-observed tuples from SwanActivityTransportCapture.sh,
+#     already reduced/summed per node. When given (SwanActivityProbe's
+#     own call), an account with at least one row here has its
+#     AGG_DIRECTIONS/AGG_CONNECTIONS computed from these real observed
+#     tuples instead of the first file's own structural 1-host/1-flow
+#     entry; an account with no rows here (session active, but silent
+#     during the capture window) keeps its daemon-derived fallback
+#     entry -- reconciled, never dropped.
+#   CLIENT_TRAFFIC swan_id protocol rx|tx bytes -- real, per-window,
+#     direction-split bytes tagged by which tunnel interface actually
+#     carried them (WireGuard/AmneziaWG/IKEv2), also from
+#     SwanActivityTransportCapture.sh. Whenever the transport file
+#     contributed at least one such row this probe (sawClientTraffic),
+#     every account's own AGG_TRAFFIC is its real per-window bytes
+#     (honestly 0 for an account that moved nothing this window) --
+#     gated at the whole-probe level, never per-account: an idle
+#     account's own daemon-cumulative-since-tunnel-start fallback runs
+#     many orders of magnitude larger than any real per-window figure,
+#     so a per-account gate would let a handful of quiet-this-round-
+#     but-historically-heavy accounts drown out every real observation
+#     in the "Most Traffic" ranking (live-confirmed this pass). Only
+#     when the transport file contributed no CLIENT_TRAFFIC rows at all
+#     this probe does every account fall back to the first file's own
+#     cumulative rx/tx uniformly. AGG_PROTOCOL's own CLIENT_IN group
+#     sums these same rows fleet-wide, same sawClientTraffic gate --
+#     same fallback shape the WAN_EXIT rows below already use.
+#   WAN_EXIT dim cat rx|tx bytes -- the fleet-node-scoped, non-per-
+#     account rows SwanActivityTransportCapture.sh's own separate
+#     `wan`-interface leg emits (see that script's own header) -- real,
+#     directly observed TCP/UDP/IPv4/IPv6 WAN-exit traffic, post-NAT/
+#     post-detunnel. Feeds AGG_PROTOCOL's own WAN_EXIT group the same
+#     way.
+#   Omitted entirely (SwanRuntimeStatus's own call): every account falls
+#   back to its daemon-derived entry for every ranking, unchanged from
+#   this function's original behavior -- this subcommand has no
+#   transport-capture leg at all, by design (see SwanRuntimeStatus's own
+#   header).
+# Output (stdout), one tagged line per account per ranking, each block
+#   already sorted descending by its own ranking figure:
+#   AGG_DIRECTIONS  <swan_id>  <distinct-remote-host-count>  <space-separated-hosts>
+#     -- the report formatter's "# Most Hosts" section renders the 3rd
+#     field (the true distinct-host count) bolded, then reduces the 4th
+#     field's own space-separated peer IPs (first-seen order) into a
+#     nested top-10 network-prefix summary (SwanActivityHostPrefix.awk)
+#     rather than listing the raw IPs -- both fields are kept, neither
+#     dropped.
+#   AGG_CONNECTIONS <swan_id>  <flow-count>
+#   AGG_TRAFFIC     <swan_id>  <rx-bytes>  <tx-bytes>
+#     -- real, per-account per-window packet-observed bytes
+#     (SwanActivityTransportCapture.sh's own CLIENT_TRAFFIC rows,
+#     direction-split; honestly 0 for an account that moved nothing
+#     this window) whenever the transport file contributed any
+#     CLIENT_TRAFFIC row at all this probe; the daemon's own
+#     cumulative-since-tunnel-start rx/tx for every account uniformly
+#     otherwise (no transport file at all -- SwanRuntimeStatus's own
+#     call -- or a genuinely empty capture window fleet-wide). Gated at
+#     the whole-probe level, never per-account -- an idle account's own
+#     cumulative fallback runs many orders of magnitude larger than any
+#     real per-window figure, so a per-account gate would let a handful
+#     of quiet-this-round-but-historically-heavy accounts drown out
+#     every real observation in the ranking (live-confirmed this pass).
+#     Sorted by rx+tx combined, but rx and tx are kept as two separate
+#     figures, never pre-summed, per the human-owner's own "shown
+#     separately" instruction. `--activity-probe[-report]` counts only
+#     this probe's own sample window; only `--runtime-status[-report]`'s
+#     own daemon-only figures are cumulative-since-tunnel-start -- see
+#     SwanActivityCapture.sh's own header and SwanRuntimeStatus's own
+#     header above for that distinction.
+#   AGG_PROTOCOL    <group>  <category>  <rx-bytes>  <tx-bytes>
+#     -- always exactly 8 lines. <group> is "CLIENT_IN" (WireGuard,
+#     AmneziaWG, IKEv2 -- 3 lines) or "WAN_EXIT" (TCP, UDP, IPv4, IPv6,
+#     IP(Other, non-TCP, non-UDP) -- 5 lines), unsorted here within each
+#     group; SwanActivityAggregate's own shell body sorts each group
+#     descending by rx+tx before the report formatter ever sees it (see
+#     below) -- the report formatter renders <group>="CLIENT_IN" into
+#     its own "# By Protocol (VPN)" section and <group>="WAN_EXIT" into
+#     two further sections split by category ("# By Protocol (TCP/UDP)"
+#     for TCP/UDP/IP(Other), "# By Protocol (IP/IPv6)" for IPv4/IPv6),
+#     each line just `**<category>**: <bytes>`, no group-name suffix.
+#     A zero-value line is hidden in both WAN_EXIT-derived sections
+#     (never in the CLIENT_IN-derived VPN section), per the
+#     human-owner's own settled spec.
+#     WireGuard/AmneziaWG/IKEv2 sum rx/tx over this probe's own real,
+#     per-window CLIENT_TRAFFIC rows (see the second file's own row
+#     shapes above) whenever the transport file contributed any; falls
+#     back to the daemon file's own per-protocol cumulative-since-
+#     tunnel-start rx/tx only when it contributed none this probe (no
+#     transport file at all -- SwanRuntimeStatus's own call -- or a
+#     genuinely empty capture window). IPv4/IPv6 sum rx/tx over rows
+#     whose own family matches -- also real and directly observed.
+#     TCP/UDP/IP(Other) are NOT directly observed (this capture reads
+#     daemon/tunnel state, never a raw packet capture, so no row
+#     carries an actual transport-protocol field); instead they are
+#     honestly derived from what IS certain about each tunnel type's
+#     own transport: TCP is a certain 0/0 (no captured tunnel type ever
+#     carries data over TCP -- structurally always hidden by the
+#     report's own zero-hiding rule, not a bug); UDP is WireGuard +
+#     AmneziaWG combined (both UDP-encapsulated by protocol definition);
+#     IP(Other, non-TCP, non-UDP) is IKEv2 (ESP, IP protocol 50 -- a
+#     NAT-traversed IKEv2 session can legitimately run ESP-in-UDP
+#     instead, but this capture's own IKEv2 source can't distinguish the
+#     two cases, so that ambiguity honestly lands here rather than being
+#     guessed into UDP).
+SwanActivityAggregate(){
+	set -e
+
+	# Unlike SwanActivityProbe (above), this function takes no
+	# SWAN_LIB_DIR argument of its own -- it's called both nested inside
+	# SwanActivityProbe (which does have one, visible here via bash's own
+	# dynamic `local` scoping) AND directly, standalone, by
+	# `keeper-ndm.swan-activity-watch.routine`'s own **activity-report**
+	# step, right after just sourcing this file with no such variable
+	# ever set. Computed the same way RemoteSwanTools.fn.sh's own driver
+	# builds it, so both call paths resolve to the identical path.
+	local SWAN_LIB_DIR="$MMDAPP/source/myx/mdci-packages-myx/setup.machine-mvpn/sh-lib"
+	local daemonFile="$1" transportFile="${2:-}"
+
+	local TAGGED
+	# Aggregation logic: SwanActivityAggregate.awk -- see that file's own
+	# header for its output shape; see this function's own header comment
+	# above for the full account-ranking spec it implements. The
+	# transport file is passed only when given and non-empty -- awk's own
+	# multi-file FNR==NR idiom (inside the .awk file) is what tells the
+	# two shapes apart, so a caller with no packet-observed data at all
+	# (SwanRuntimeStatus) simply omits the second file argument.
+	if [ -n "$transportFile" ] && [ -s "$transportFile" ] ; then
+		TAGGED=$(awk -F'\t' -v OFS='\t' -f "$SWAN_LIB_DIR/SwanActivityAggregate.awk" "$daemonFile" "$transportFile")
+	else
+		TAGGED=$(awk -F'\t' -v OFS='\t' -f "$SWAN_LIB_DIR/SwanActivityAggregate.awk" "$daemonFile")
+	fi
+
+	printf '%s\n' "$TAGGED" | awk -F'\t' '$1=="AGG_DIRECTIONS"'  | sort -t $'\t' -k3 -rn
+	printf '%s\n' "$TAGGED" | awk -F'\t' '$1=="AGG_CONNECTIONS"' | sort -t $'\t' -k3 -rn
+	printf '%s\n' "$TAGGED" | awk -F'\t' '$1=="AGG_TRAFFIC"' \
+	  | awk -F'\t' -v OFS='\t' '{ print $0, $3+$4 }' \
+	  | sort -t $'\t' -k5 -rn \
+	  | cut -f1-4
+	# AGG_PROTOCOL: each of the two groups sorted independently,
+	# descending by rx+tx -- see this function's own header comment
+	# above for why <group> rides along as its own column.
+	printf '%s\n' "$TAGGED" | awk -F'\t' '$1=="AGG_PROTOCOL" && $2=="CLIENT_IN"' \
+	  | awk -F'\t' -v OFS='\t' '{ print $0, $4+$5 }' \
+	  | sort -t $'\t' -k6 -rn \
+	  | cut -f1-5
+	printf '%s\n' "$TAGGED" | awk -F'\t' '$1=="AGG_PROTOCOL" && $2=="WAN_EXIT"' \
+	  | awk -F'\t' -v OFS='\t' '{ print $0, $4+$5 }' \
+	  | sort -t $'\t' -k6 -rn \
+	  | cut -f1-5
+}
+
+# SwanActivityReportFormat -- final-stage formatter, folded in from the
+#   retired standalone `watch-activity-report-format.sh` -- this
+#   function is now the single source of truth, called by
+#   SwanActivityProbe/SwanRuntimeStatus (above) and
+#   `keeper-ndm.swan-activity-watch.routine`'s own **activity-report**
+#   step. Turns SwanActivityAggregate's own AGG_* output into a
+#   ready-to-relay report, markdown by default -- pre-split into a
+#   `# MD-Section-Headers` section so the calling agent/session can
+#   relay the output directly without re-parsing or reformatting it --
+#   or plain text via `--format text` (see Usage below). `*bold*`/
+#   `` `code` `` in markdown mode is Slack markdown, not a literal
+#   character in the rendered message.
+#
+# Account-centric, not byte-volume-centric: this capability's report is
+# exactly three top-accounts rankings plus one fixed protocol-traffic
+# breakdown, per the human-owner's own framing -- see
+# SwanActivityAggregate's own header for the verbatim spec. Every
+# account-ranking figure is scored from one probe's own snapshot, never
+# a cumulative/cross-round record.
+#
+# Usage:
+#   SwanActivityReportFormat --activity <agg-rows-file> [--top <N>] [--format md|text]
+#     [--detail] [--skip-directions] [--skip-connections] [--skip-traffic]
+#     [--skip-protocol]
+#       -> "# Most Hosts" + "# Most Flows" + "# Most Traffic" + "# By
+#       Protocol", per the human-owner's own settled canonical spec:
+#
+#       "# Most Hosts": one line per account, `<id>`: **<M>** nets,
+#       **<N>** hosts -- M is the number of distinct network prefixes
+#       this probe's observed hosts reduce to (SwanActivityHostPrefix.awk's
+#       own IPv4/16, IPv6/56 reduction -- a count of *distinct prefixes*,
+#       never a sum of per-prefix hit counts); N is the true
+#       distinct-remote-host count for this probe (AGG_DIRECTIONS's own
+#       3rd field). Ranked by nets first, hosts second (per the
+#       human-owner's own settled spec) -- nets isn't itself an
+#       AGG_DIRECTIONS column, so it's computed for every account before
+#       ranking/capping, not only for the top-`--top` accounts. Shown
+#       unconditionally regardless of `--detail`. Only when `--detail` is
+#       given, each account's own line is followed by a nested
+#       "  - <prefix>" sub-list (never raw per-IP), ranked by how many
+#       observed hosts fall under each prefix, capped at 8 with a
+#       trailing "  - _..._" line if more than 8 distinct prefixes exist.
+#
+#       "# Most Flows": one line per account, `<id>`: <N> flow(s).
+#
+#       "# Most Traffic": one line per account, `<id>`: <rx+tx combined>
+#       (rx <rx>, tx <tx>) -- combined figure first (ranking key),
+#       rx/tx broken out afterward, never pre-summed away.
+#
+#       All three rankings above are capped at `--top` (default 8, per
+#       the human-owner's own settled 8-item-cap default), each followed
+#       by a trailing "- _..._" line whenever more entries than the cap
+#       remain -- same cap-plus-overflow-marker convention applies to
+#       "# Most Hosts"'s own nested prefix sub-list too (see above).
+#
+#       Three separate "# By Protocol (...)" sections, not one -- split
+#       per the human-owner's own later spec update, since the three
+#       slices below are orthogonal (not mutually exclusive) ways of
+#       cutting the same traffic, and interleaving them into one flat
+#       sort reads as "wrong" even when each slice's own sort is
+#       correct. Each section is internally sorted descending by
+#       combined rx+tx; there is no cross-section combined ranking.
+#         "# By Protocol (VPN)" (WireGuard, AmneziaWG, IKEv2):
+#         `**<name>**: <combined>` -- combined figure only, always all 3
+#         lines shown even at zero. Real, directly observed
+#         CLIENT-ENTRANCE traffic (this account's own tunnel address
+#         talking through wg0/awg0/the IKEv2 interface).
+#         "# By Protocol (TCP/UDP)" (TCP, UDP, "IP/Other"): `**<name>**:
+#         <combined> (rx <rx>, tx <tx>)` -- any exactly-zero line
+#         hidden. Measures WAN-EXIT traffic by transport type, real and
+#         directly observed off the node's own `wan` interface whenever
+#         this probe's transport-capture leg produced any WAN_EXIT rows
+#         at all, honestly derived from tunnel-protocol definition
+#         otherwise -- see SwanActivityAggregate's own header for the
+#         real-vs-derived rule and why TCP is always a certain 0/0.
+#         "# By Protocol (IP/IPv6)" (IPv4, IPv6): same shape and
+#         zero-hiding rule as the TCP/UDP section above, but sliced by
+#         address family instead of transport type.
+#       `--top`/its overflow marker do NOT apply to any of the three --
+#       always exactly 8 fixed lines total (3 + 3 + 2) across them, not
+#       a ranked/truncatable list.
+#
+#       `--format` selects markdown (default) or plain text -- text
+#       mode drops the `#`/`` ` ``/`*` decoration for a terminal/log
+#       consumer, same section order and content otherwise. Any
+#       `--skip-<section>` flag omits that one section entirely (its
+#       own aggregate rows are simply never read); flags may be
+#       repeated/combined freely, and skipping all four sections
+#       produces empty output, not an error. agg-rows-file is
+#       SwanActivityAggregate's own stdout, saved to a file first.
+#
+# Output: stdout only, ready to relay as-is.
+SwanActivityReportFormat(){
+	set -e
+
+	local top=8 agg="" format=md detail=false
+	local skip_directions=false skip_connections=false skip_traffic=false skip_protocol=false
+	# Same standalone-callable gotcha as SwanActivityAggregate's own
+	# identical local above: this function is also called directly by the
+	# routine, not only nested inside SwanActivityProbe -- see that
+	# function's own comment for why this can't just take SWAN_LIB_DIR as
+	# an argument instead.
+	local SWAN_LIB_DIR="$MMDAPP/source/myx/mdci-packages-myx/setup.machine-mvpn/sh-lib"
+
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--activity)
+				agg="$2"; shift 2
+				;;
+			--top)
+				top="$2"; shift 2
+				;;
+			--format)
+				case "$2" in
+					md|text) format="$2" ;;
+					*) echo "SwanActivityReportFormat: usage: --activity <agg-rows-file> [--top <N>] [--format md|text] [--skip-directions] [--skip-connections] [--skip-traffic] [--skip-protocol] -- unknown --format value: $2" >&2; return 2 ;;
+				esac
+				shift 2
+				;;
+			--skip-directions)
+				skip_directions=true; shift
+				;;
+			--skip-connections)
+				skip_connections=true; shift
+				;;
+			--skip-traffic)
+				skip_traffic=true; shift
+				;;
+			--skip-protocol)
+				skip_protocol=true; shift
+				;;
+			--detail)
+				detail=true; shift
+				;;
+			*)
+				echo "SwanActivityReportFormat: unknown flag: $1" >&2
+				return 2
+				;;
+		esac
+	done
+
+	if [ -z "$agg" ]; then
+		echo "SwanActivityReportFormat: usage: --activity <agg-rows-file> [--top <N>] [--format md|text] [--detail] [--skip-directions] [--skip-connections] [--skip-traffic] [--skip-protocol]" >&2
+		return 2
+	fi
+
+	# Namespaced helpers (never bare fmt_bytes/heading/item) -- this file
+	# is sourced into a shared shell alongside SwanTorrentDetect.include
+	# and others, so a generic global name here would risk colliding with
+	# a sibling include's own helper of the same short name.
+	_swanActivityFmtBytes() {
+		awk -v b="${1:-0}" -f "$SWAN_LIB_DIR/SwanActivityFmtBytes.awk"
+	}
+	_swanActivityHeading() {
+		if [ "$format" = "text" ]; then
+			printf '%s:\n' "$1" | tr '[:lower:]' '[:upper:]'
+		else
+			printf '# %s\n' "$1"
+		fi
+	}
+	_swanActivityItem() {
+		if [ "$format" = "text" ]; then
+			printf -- '- %s: %s\n' "$1" "$2"
+		else
+			printf -- '- `%s`: %s\n' "$1" "$2"
+		fi
+	}
+	# By Protocol's own item shape: the category name is bold (`**%s**`
+	# in markdown, plain in text), no group-label suffix -- CLIENT-
+	# ENTRANCE vs. WAN-EXIT is which of the two groups a line appears in,
+	# not text rendered on the line itself (per the human-owner's own
+	# settled canonical spec). Distinct from _swanActivityItem's own
+	# backtick-code label style used by the other three sections.
+	_swanActivityProtocolItem() {
+		if [ "$format" = "text" ]; then
+			printf -- '- %s: %s\n' "$1" "$2"
+		else
+			printf -- '- **%s**: %s\n' "$1" "$2"
+		fi
+	}
+	# The literal overflow marker line this capability's own 8-item-cap
+	# convention appends to any of the three ranked sections (and Most
+	# Hosts's own nested prefix sub-list) once more entries exist beyond
+	# what was shown -- "a line reading exactly `_..._`" per the
+	# human-owner's own settled spec, same text in both md/text mode.
+	_swanActivityOverflowMarker() {
+		printf -- '%s_..._\n' "$1"
+	}
+
+	if [ "$skip_directions" != "true" ]; then
+		_swanActivityHeading "Most Hosts"
+		echo
+		local totalDirections
+		totalDirections="$(awk -F'\t' '$1=="AGG_DIRECTIONS" && $2!=""' "$agg" | wc -l | tr -d ' ')"
+		# Ranked by distinct-net-prefix count first, distinct-host count
+		# second (per the human-owner's own settled spec) -- nets isn't a
+		# column AGG_DIRECTIONS itself carries (SwanActivityAggregate.awk
+		# only knows the true distinct-host count), so it's derived here,
+		# once per account, from that account's own space-separated host
+		# list via SwanActivityHostPrefix.awk, before the top-$top
+		# ranking/cap is ever applied -- ranking by hosts alone (the old
+		# behavior) and only computing nets afterward for display could
+		# rank an account with many single-host "nets" above one with
+		# fewer, more concentrated nets.
+		local rankedDirections
+		rankedDirections="$(awk -F'\t' '$1=="AGG_DIRECTIONS"' "$agg" | while IFS=$'\t' read -r _tag id cnt hosts; do
+			[ -z "${id:-}" ] && continue
+			local netsCount
+			netsCount="$(awk -v hosts="$hosts" -f "$SWAN_LIB_DIR/SwanActivityHostPrefix.awk" | grep -c .)"
+			printf '%s\t%s\t%s\t%s\n' "$netsCount" "$cnt" "$id" "$hosts"
+		done | sort -t $'\t' -k1,1 -k2,2 -rn)"
+		local n=0
+		printf '%s\n' "$rankedDirections" | while IFS=$'\t' read -r netsCount cnt id hosts; do
+			[ -z "${id:-}" ] && continue
+			n=$((n + 1))
+			[ "$n" -gt "$top" ] && break
+			if [ "$format" = "text" ]; then
+				printf -- '- %s: %s nets, %s hosts\n' "$id" "$netsCount" "$cnt"
+			else
+				printf -- '- `%s`: **%s** nets, **%s** hosts\n' "$id" "$netsCount" "$cnt"
+			fi
+			if [ "$detail" = "true" ]; then
+				# Reduce this account's own observed hosts to distinct
+				# network prefixes (SwanActivityHostPrefix.awk's own
+				# IPv4/16, IPv6/56 reduction) again, this time for the
+				# nested breakdown itself -- never a raw per-IP listing,
+				# capped at the 8 most frequent prefixes, per this
+				# capability's own settled 8-item-cap-plus-overflow-marker
+				# convention.
+				local prefixList
+				prefixList="$(awk -v hosts="$hosts" -f "$SWAN_LIB_DIR/SwanActivityHostPrefix.awk" | sort -t $'\t' -k1,1 -rn)"
+				printf '%s\n' "$prefixList" | head -n 8 | cut -f2 | while read -r prefix; do
+					printf '  - %s\n' "$prefix"
+				done
+				[ "$netsCount" -gt 8 ] && _swanActivityOverflowMarker "  - "
+			fi
+		done
+		[ "$totalDirections" -gt "$top" ] && _swanActivityOverflowMarker "- "
+		echo
+	fi
+
+	if [ "$skip_connections" != "true" ]; then
+		_swanActivityHeading "Most Flows"
+		echo
+		local totalFlows
+		totalFlows="$(awk -F'\t' '$1=="AGG_CONNECTIONS" && $2!=""' "$agg" | wc -l | tr -d ' ')"
+		local n=0
+		awk -F'\t' '$1=="AGG_CONNECTIONS"' "$agg" | while IFS=$'\t' read -r _tag id cnt; do
+			[ -z "${id:-}" ] && continue
+			n=$((n + 1))
+			[ "$n" -gt "$top" ] && break
+			_swanActivityItem "$id" "$cnt flow(s)"
+		done
+		[ "$totalFlows" -gt "$top" ] && _swanActivityOverflowMarker "- "
+		echo
+	fi
+
+	if [ "$skip_traffic" != "true" ]; then
+		_swanActivityHeading "Most Traffic"
+		echo
+		local totalTraffic
+		totalTraffic="$(awk -F'\t' '$1=="AGG_TRAFFIC" && $2!=""' "$agg" | wc -l | tr -d ' ')"
+		local n=0
+		awk -F'\t' '$1=="AGG_TRAFFIC"' "$agg" | while IFS=$'\t' read -r _tag id rx tx; do
+			[ -z "${id:-}" ] && continue
+			n=$((n + 1))
+			[ "$n" -gt "$top" ] && break
+			local combined; combined="$(_swanActivityFmtBytes "$((rx + tx))")"
+			_swanActivityItem "$id" "$combined (rx $(_swanActivityFmtBytes "$rx"), tx $(_swanActivityFmtBytes "$tx"))"
+		done
+		[ "$totalTraffic" -gt "$top" ] && _swanActivityOverflowMarker "- "
+		echo
+	fi
+
+	if [ "$skip_protocol" != "true" ]; then
+		# Three separate headed sections, not one -- the human-owner's own
+		# later spec update split the original single "By Protocol"
+		# section this way, so that CLIENT-ENTRANCE (tunnel type),
+		# transport type, and address family -- three orthogonal, not
+		# mutually-exclusive, ways of slicing the same traffic -- never
+		# appear interleaved in one combined ranking (a flat sort across
+		# all of them, e.g. AmneziaWG next to UDP, reads as "wrong" even
+		# though each group's own internal sort is correct).
+		_swanActivityHeading "By Protocol (VPN)"
+		echo
+		# CLIENT_IN: WireGuard/AmneziaWG/IKEv2, pre-sorted descending by
+		# rx+tx (SwanActivityAggregate's own shell body) -- all 3 lines
+		# always shown, never hidden for being zero. No `--top`/overflow-
+		# marker here -- always exactly these 3 lines.
+		awk -F'\t' '$1=="AGG_PROTOCOL" && $2=="CLIENT_IN"' "$agg" | while IFS=$'\t' read -r _tag _grp category rx tx; do
+			[ -z "${category:-}" ] && continue
+			_swanActivityProtocolItem "$category" "$(_swanActivityFmtBytes "$((rx + tx))")"
+		done
+		echo
+
+		_swanActivityHeading "By Protocol (TCP/UDP)"
+		echo
+		# WAN_EXIT, transport-type slice: TCP/UDP/IP(Other), pre-sorted
+		# descending by rx+tx -- an exactly-zero line is hidden here
+		# (TCP, a certain 0/0 when this leg fell back to derivation, is
+		# therefore always hidden in that case); see
+		# SwanActivityAggregate's own header for the real-vs-derived rule.
+		awk -F'\t' '$1=="AGG_PROTOCOL" && $2=="WAN_EXIT" && ($3=="TCP" || $3=="UDP" || $3=="IP(Other, non-TCP, non-UDP)")' "$agg" | while IFS=$'\t' read -r _tag _grp category rx tx; do
+			[ -z "${category:-}" ] && continue
+			[ "${rx:-0}" -eq 0 ] && [ "${tx:-0}" -eq 0 ] && continue
+			local combined; combined="$(_swanActivityFmtBytes "$((rx + tx))")"
+			local label="$category"
+			[ "$category" = "IP(Other, non-TCP, non-UDP)" ] && label="IP/Other"
+			_swanActivityProtocolItem "$label" "$combined (rx $(_swanActivityFmtBytes "$rx"), tx $(_swanActivityFmtBytes "$tx"))"
+		done
+		echo
+
+		_swanActivityHeading "By Protocol (IP/IPv6)"
+		echo
+		# WAN_EXIT, address-family slice: IPv4/IPv6, pre-sorted descending
+		# by rx+tx, zero-hidden the same way as the transport-type slice
+		# above.
+		awk -F'\t' '$1=="AGG_PROTOCOL" && $2=="WAN_EXIT" && ($3=="IPv4" || $3=="IPv6")' "$agg" | while IFS=$'\t' read -r _tag _grp category rx tx; do
+			[ -z "${category:-}" ] && continue
+			[ "${rx:-0}" -eq 0 ] && [ "${tx:-0}" -eq 0 ] && continue
+			local combined; combined="$(_swanActivityFmtBytes "$((rx + tx))")"
+			_swanActivityProtocolItem "$category" "$combined (rx $(_swanActivityFmtBytes "$rx"), tx $(_swanActivityFmtBytes "$tx"))"
+		done
+	fi
+}

@@ -1,0 +1,4 @@
+alert tcp $HOME_NET any -> $EXTERNAL_NET any (msg:"BT Handshake"; content:"|13|BitTorrent protocol"; depth:20; fast_pattern; classtype:policy-violation; sid:9003; rev:1;)
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"BT Tracker announce"; http.uri; content:"announce"; fast_pattern; content:"info_hash="; distance:0; classtype:policy-violation; sid:9004; rev:1;)
+alert udp $HOME_NET any -> $EXTERNAL_NET any (msg:"BT DHT query"; content:"d1:"; depth:3; fast_pattern; pcre:"/d1:[aqr]/"; classtype:policy-violation; sid:9005; rev:1;)
+alert tcp $HOME_NET any -> $EXTERNAL_NET [6881:6889,6969] (msg:"BT legacy port SYN"; flags:S; classtype:policy-violation; sid:9006; rev:1;)

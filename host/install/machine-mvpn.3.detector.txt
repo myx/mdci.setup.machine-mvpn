@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+
+mkdir -p /usr/local/etc/suricata/rules /usr/local/etc/bt-block /var/log/suricata
+
+cat "$MDCI_FILES_PATH/mvpn-machine/bt.rules" > /usr/local/etc/suricata/rules/bt.rules
+
+# the threshold file: the rows a running detector added go, and each rule gets its one limit again
+[ -f /usr/local/etc/suricata/threshold.conf ] || : > /usr/local/etc/suricata/threshold.conf
+(
+	confTemp="$( mktemp /usr/local/etc/suricata/threshold.conf.XXXXXX )"
+	trap 'rm -f -- "$confTemp"' EXIT
+	awk '/^suppress / { next ; } /sig_id 900[3-6], type limit/ { next ; } { print ; }' /usr/local/etc/suricata/threshold.conf > "$confTemp"
+	printf 'event_filter gen_id 1, sig_id %s, type limit, track by_src, count 1, seconds 300\n' 9003 9004 9005 9006 >> "$confTemp"
+	cat "$confTemp" > /usr/local/etc/suricata/threshold.conf
+)
+
+# suricata watches the pool of each protocol that is on
+homeNet=""
+[ "$MVPN_IKEV2" != yes ] && [ "$MVPN_IKEV1" != yes ] || homeNet="$MVPN_POOL_IPV4_IKE"
+[ "$MVPN_WIREGUARD" != yes ] || homeNet="${homeNet:+$homeNet, }$MVPN_POOL_IPV4_WIREGUARD"
+[ "$MVPN_AMNEZIAWG" != yes ] || homeNet="${homeNet:+$homeNet, }$MVPN_POOL_IPV4_AMNEZIAWG"
+(
+	confTemp="$( mktemp /usr/local/etc/suricata/suricata.yaml.XXXXXX )"
+	trap 'rm -f -- "$confTemp"' EXIT
+	sed "s|@MVPN_DETECTOR_HOME_NET@|$homeNet|" "$MDCI_FILES_PATH/mvpn-machine/suricata.yaml" > "$confTemp"
+	[ -f /usr/local/etc/suricata/suricata.yaml ] || : > /usr/local/etc/suricata/suricata.yaml
+	cat "$confTemp" > /usr/local/etc/suricata/suricata.yaml
+)
+
+# what the detector daemon reads: where it reports, and which pool is which tunnel. With no token it reports nowhere
+wireguardPool=""
+[ "$MVPN_WIREGUARD" != yes ] || wireguardPool="$MVPN_POOL_IPV4_WIREGUARD"
+amneziawgPool=""
+[ "$MVPN_AMNEZIAWG" != yes ] || amneziawgPool="$MVPN_POOL_IPV4_AMNEZIAWG"
+(
+	umask 077
+	printf 'BT_SLACK_TOKEN="%s"\nBT_SLACK_CHANNEL="%s"\n' "${MVPN_DETECTOR_SLACK_TOKEN:-}" "${MVPN_DETECTOR_SLACK_CHANNEL:-}" > /usr/local/etc/bt-block/slack.env
+	printf 'WG_POOL="%s"\nAWG_POOL="%s"\n' "$wireguardPool" "$amneziawgPool" > /usr/local/etc/bt-block/pools.conf
+)
+chmod 600 /usr/local/etc/bt-block/slack.env /usr/local/etc/bt-block/pools.conf
+
+# suricata reads the copies the firewall sends to divert port 4700. With filtertunnel the firewall sees what IPsec carries, on enc0
+sysrc suricata_divertport=4700
+sysrc ifconfig_enc0=up
+ifconfig enc0 up 2> /dev/null || :
+myx.common lib/setLoaderConf ipdivert_load '"yes"'
+kldload ipdivert 2> /dev/null || :
+sysctl net.inet.ipsec.filtertunnel=1
+myx.common lib/setSysctlConf net.inet.ipsec.filtertunnel 1
+
+sysrc suricata_enable=YES
+# a service that keeps the output of the deploy session open holds the session: its output goes to /dev/null
+timeout 30 service suricata restart > /dev/null 2>&1 || timeout 30 service suricata start > /dev/null 2>&1 || :
+
+# the firewall rule file of the detector adds its rules from now on. A firewall loaded before that is loaded again
+mkdir -p /usr/local/etc/mvpn
+printf '%s\n' 'mvpnDetectorDivertPort=4700' > /usr/local/etc/mvpn/detector.conf
+ipfw show 2> /dev/null | grep -q 'tee 4700' || service ipfw restart
+
+# the daemon starts on an empty event file, so it reports nothing twice
+sysrc bt_block_daemon_enable=YES
+if [ -f /var/run/bt_block_daemon.pid ] ; then
+	IFS= read -r daemonPid < /var/run/bt_block_daemon.pid || :
+	kill "$daemonPid" 2> /dev/null || :
+	rm -f /var/run/bt_block_daemon.pid
+fi
+pkill -KILL -f /usr/local/sbin/bt-block-daemon 2> /dev/null || :
+: > /var/log/suricata/eve.json
+daemon -P /var/run/bt_block_daemon.pid -t bt_block_daemon /usr/local/sbin/bt-block-daemon > /dev/null 2>&1 || :

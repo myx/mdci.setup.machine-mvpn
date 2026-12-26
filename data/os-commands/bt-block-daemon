@@ -1,0 +1,149 @@
+#!/bin/sh
+export LANG=en_US.UTF-8
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LOG=/var/log/suricata/eve.json
+THRESHOLD=/usr/local/etc/suricata/threshold.conf
+
+_FIFO=/tmp/bt-block-$$.fifo
+_TAIL_PID=
+
+_cleanup() {
+    [ -n "$_TAIL_PID" ] && kill "$_TAIL_PID" 2>/dev/null
+    rm -f "$_FIFO"
+    exit 0
+}
+trap '_cleanup' TERM INT
+
+logger -t bt-block "started"
+
+[ -r /usr/local/etc/bt-block/slack.env ] && . /usr/local/etc/bt-block/slack.env
+[ -r /usr/local/etc/bt-block/pools.conf ] && . /usr/local/etc/bt-block/pools.conf
+
+_ip_in_cidr() {
+    awk -v ip="$1" -v cidr="$2" 'BEGIN {
+        split(cidr, a, "/"); n = a[2]
+        split(a[1], b, "."); base = b[1]*16777216+b[2]*65536+b[3]*256+b[4]
+        split(ip, c, "."); addr = c[1]*16777216+c[2]*65536+c[3]*256+c[4]
+        diff = addr - base; net_size = 2^(32-n)
+        print (diff >= 0 && diff < net_size) ? "yes" : "no"
+    }'
+}
+
+_get_iface_from_ip() {
+    local vpn_ip="$1"
+    [ -n "${WG_POOL:-}"  ] && [ "$(_ip_in_cidr "$vpn_ip" "$WG_POOL")"  = "yes" ] && echo wg0  && return
+    [ -n "${AWG_POOL:-}" ] && [ "$(_ip_in_cidr "$vpn_ip" "$AWG_POOL")" = "yes" ] && echo awg0 && return
+    echo wan
+}
+
+_swanctl_retry() {
+    local vpn_ip="$1" field="$2" result i sas
+    for i in 1 2 3; do
+        sas=$(swanctl --list-sas 2>/dev/null)
+        case "$field" in
+            real)
+                result=$(echo "$sas" | grep "EAP:" | grep "$vpn_ip" | sed 's/.* @ \([0-9.]*\)\[.*/\1/')
+                [ -z "$result" ] && result=$(echo "$sas" | grep "remote '.*' @.*$vpn_ip" | head -1 | sed 's/.* @ \([0-9.]*\)\[.*/\1/')
+                ;;
+            acct)
+                result=$(echo "$sas" | grep "EAP:" | grep "$vpn_ip" | sed "s/.*EAP: '\\([^']*\\)'.*/\\1/")
+                [ -z "$result" ] && result=$(echo "$sas" | grep "remote '.*' @.*$vpn_ip" | head -1 | sed "s/.*remote '\\([^']*\\)'.*/\\1/")
+                ;;
+        esac
+        [ -n "$result" ] && echo "$result" && return
+        sleep 1
+    done
+}
+
+get_real_ip() {
+    local vpn_ip="$1" iface="$2" peer
+    case "$iface" in
+        wg0)
+            peer=$(wg show wg0 allowed-ips 2>/dev/null | awk -v ip="${vpn_ip}/32" '$2==ip{print $1}')
+            [ -n "$peer" ] && wg show wg0 endpoints 2>/dev/null \
+                | awk -v p="$peer" '$1==p{split($2,a,":");print a[1]}'
+            ;;
+        awg0)
+            peer=$(awg show awg0 allowed-ips 2>/dev/null | awk -v ip="${vpn_ip}/32" '$2==ip{print $1}')
+            [ -n "$peer" ] && awg show awg0 endpoints 2>/dev/null \
+                | awk -v p="$peer" '$1==p{split($2,a,":");print a[1]}'
+            ;;
+        wan) _swanctl_retry "$vpn_ip" real ;;
+    esac
+}
+
+get_account() {
+    local vpn_ip="$1" iface="$2"
+    case "$iface" in
+        awg0) awk -v ip="${vpn_ip}/32" '/^#/{c=substr($0,2)} /AllowedIPs/ && index($0," "ip){print c; exit}' /usr/local/etc/amnezia/awg0.conf 2>/dev/null ;;
+        wg0)  awk -v ip="${vpn_ip}/32" '/^#/{c=substr($0,2)} /AllowedIPs/ && index($0," "ip){print c; exit}' /usr/local/etc/wireguard/wg0.conf 2>/dev/null ;;
+        wan)  _swanctl_retry "$vpn_ip" acct ;;
+    esac
+}
+
+add_suppress() {
+    local ip="$1"
+    for sid in 9003 9004 9005 9006; do
+        grep -q "sig_id $sid, track by_src, ip $ip$" "$THRESHOLD" 2>/dev/null && continue
+        echo "suppress gen_id 1, sig_id $sid, track by_src, ip $ip" >> "$THRESHOLD"
+    done
+    kill -USR2 "$(cat /var/run/suricata.pid 2>/dev/null)" 2>/dev/null
+}
+
+notify_slack() {
+    local account="$1" vpn_ip="$2" real_ip="$3" iface="$4" sig="$5" dest_ip="$6" dest_port="$7" raw_line="$8"
+    [ -z "${BT_SLACK_TOKEN}" ] && return 0
+    local host; host=$(hostname)
+    local json response ts raw_escaped thread_json
+
+    json=$(printf \
+        '{"channel":"%s","blocks":[{"type":"header","text":{"type":"plain_text","text":":warning: BitTorrent Detected","emoji":true}},{"type":"section","fields":[{"type":"mrkdwn","text":"*Account:*\n`%s`"},{"type":"mrkdwn","text":"*VPN IP:*\n`%s`"},{"type":"mrkdwn","text":"*Real IP:*\n`%s`"},{"type":"mrkdwn","text":"*Interface:*\n%s"}]},{"type":"context","elements":[{"type":"mrkdwn","text":":computer: %s"}]}]}' \
+        "${BT_SLACK_CHANNEL:-C02FS8XR6E7}" \
+        "${account:-(unknown)}" "$vpn_ip" "${real_ip:-(unknown)}" "$iface" "$host")
+
+    response=$(curl -sf -X POST "https://slack.com/api/chat.postMessage" \
+        -H "Authorization: Bearer ${BT_SLACK_TOKEN}" \
+        -H "Content-Type: application/json; charset=utf-8" \
+        -d "$json" 2>/dev/null)
+
+    ts=$(printf '%s' "$response" | grep -o '"ts":"[^"]*"' | head -1 | sed 's/[^:]*:"\([^"]*\)"/\1/')
+    [ -z "$ts" ] && return 0
+
+    raw_escaped=$(printf '%s' "$raw_line" | sed 's/\\/\\\\/g; s/"/\\"/g')
+    thread_json=$(printf \
+        '{"channel":"%s","thread_ts":"%s","blocks":[{"type":"section","text":{"type":"mrkdwn","text":":mag: *Detection details*\n• *Signature:* `%s`\n• *Dest:* `%s:%s`\n• *Account:* `%s`\n• *VPN IP:* `%s` → *Real IP:* `%s`\n• *Interface:* `%s`\n• *Host:* `%s`"}},{"type":"section","text":{"type":"mrkdwn","text":"*Raw alert:*\n```%s```"}}]}' \
+        "${BT_SLACK_CHANNEL:-C02FS8XR6E7}" "$ts" \
+        "$sig" "$dest_ip" "$dest_port" \
+        "${account:-(unknown)}" "$vpn_ip" "${real_ip:-(unknown)}" "$iface" "$host" \
+        "$raw_escaped")
+
+    curl -sf -X POST "https://slack.com/api/chat.postMessage" \
+        -H "Authorization: Bearer ${BT_SLACK_TOKEN}" \
+        -H "Content-Type: application/json; charset=utf-8" \
+        -d "$thread_json" >/dev/null 2>&1 &
+}
+
+mkfifo "$_FIFO"
+tail -n 0 -F "$LOG" > "$_FIFO" &
+_TAIL_PID=$!
+
+while IFS= read -r line; do
+    case "$line" in
+        *'"event_type":"alert"'*)
+            src=$(printf '%s' "$line" | grep -o '"src_ip":"[^"]*"' | sed 's/.*:"\([^"]*\)"/\1/')
+            iface=$(printf '%s' "$line" | grep -o '"in_iface":"[^"]*"' | sed 's/.*:"\([^"]*\)"/\1/')
+            sig=$(printf '%s' "$line" | grep -o '"signature":"[^"]*"' | sed 's/.*:"\([^"]*\)"/\1/')
+            dest_ip=$(printf '%s' "$line" | grep -o '"dest_ip":"[^"]*"' | sed 's/.*:"\([^"]*\)"/\1/')
+            dest_port=$(printf '%s' "$line" | grep -o '"dest_port":[0-9]*' | sed 's/[^:]*://')
+            case "$iface" in ""|pcap) iface=$(_get_iface_from_ip "$src") ;; esac
+            [ -z "$src" ] && continue
+            [ "$src" = "$line" ] && continue
+            real=$(get_real_ip "$src" "$iface")
+            account=$(get_account "$src" "$iface")
+            add_suppress "$src"
+            slack_iface="$iface"; [ "$slack_iface" = "wan" ] && slack_iface=ipsec
+            notify_slack "$account" "$src" "$real" "$slack_iface" "$sig" "$dest_ip" "$dest_port" "$line"
+            logger -t bt-block "detected: $src${real:+ (real: $real)}${sig:+ reason: $sig}${account:+ account: $account}"
+            ;;
+    esac
+done < "$_FIFO"
