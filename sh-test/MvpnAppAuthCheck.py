@@ -80,6 +80,19 @@ start = subprocess.run([sys.executable, "-c", "import vpnmanager.domain.authoriz
                        env=childEnv, capture_output=True, text=True)
 checkRow("a start whose instance key file is missing stops and names the file",
          start.returncode != 0 and "absent.json" in start.stderr)
+for brokenName, brokenText, brokenWord in (
+        ("empty-set.json", '{"keys": []}', "holds no key"),
+        ("not-json.json", "not a key set", "is not a key set"),
+        ("no-kid.json", '{"keys": [{"kty": "EC"}]}', "is not a key set"),
+        ("a-list.json", "[]", "is not a key set")):
+    childEnv["MVPN_JWKS_PATH"] = os.path.join(hostRig.rootPath, "data", brokenName)
+    with open(childEnv["MVPN_JWKS_PATH"], "w") as brokenFile:
+        brokenFile.write(brokenText)
+    start = subprocess.run([sys.executable, "-c", "import vpnmanager.domain.authoriztion_provider"],
+                           env=childEnv, capture_output=True, text=True)
+    checkRow("a start whose instance key file " + brokenWord + " stops and says so, with no trace: " + brokenName,
+             start.returncode != 0 and brokenName in start.stderr and brokenWord in start.stderr
+             and "Traceback" not in start.stderr)
 
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

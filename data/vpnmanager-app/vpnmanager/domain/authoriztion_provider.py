@@ -27,6 +27,10 @@ try:
                     for keyDoc in json.load(jwksFile).get("keys", [])}
 except OSError as readError:
     raise SystemExit(f"ERROR: cannot read the portal keys file {jwksPath}: {readError}")
+except (ValueError, KeyError, TypeError, AttributeError, jose.exceptions.JOSEError) as formError:
+    raise SystemExit(f"ERROR: the portal keys file {jwksPath} is not a key set: {formError!r}")
+if not keysById:
+    raise SystemExit(f"ERROR: the portal keys file {jwksPath} holds no key, so no token could be accepted")
 
 
 async def authorize(token: str) -> AuthPayload:
