@@ -1,0 +1,23 @@
+#!/bin/sh
+# mvpn-tunnel-conf <conf> <peers> - writes a tunnel conf anew, run by mvpn-hook-root as root.
+# wg-quick runs the PostUp lines of the conf as root, so the manager never writes it. The interface
+# lines and the mvpn-mesh blocks come from the conf as it stands. The peers come from the file of the
+# manager, read once, and every line of it is a login name, a section header, a key or one /32 address,
+# each of them as it stands or disabled by a leading #!.
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
+set -e
+
+[ ! -h "$2" ] && [ -f "$2" ] && [ -f "$1" ] || { echo "ERROR: mvpn-tunnel-conf: $1 or $2 is not a plain file" >&2 ; exit 1 ; }
+! grep -q -i -E '^[[:space:]]*(Pre|Post)(Up|Down)[[:space:]]*=' "$1" || { echo "ERROR: mvpn-tunnel-conf: $1 holds a PreUp, PostUp, PreDown or PostDown line, which wg-quick runs as root" >&2 ; exit 1 ; }
+# a peer of the manager has one address, inside the pool the conf itself names
+poolText="$( sed -n '/^Address = [0-9.]*\/[0-9]/ { s|^Address = \([0-9.]*/[0-9]*\).*|\1|p ; q ; }' "$1" )"
+[ -n "$poolText" ] || { echo "ERROR: mvpn-tunnel-conf: $1 names no IPv4 Address" >&2 ; exit 1 ; }
+
+confTemp="$( mktemp "$1.XXXXXX" )"
+trap 'rm -f -- "$confTemp"' EXIT
+{
+	awk '$0 == "[Peer]" || /^# mvpn-mesh / { exit } !/^(#|$)/' "$1"
+	LC_ALL=C awk -v pool="$poolText" -f "${0%/*}/mvpn-tunnel-conf.awk" "$2" || { echo "ERROR: mvpn-tunnel-conf: $2 holds a line that is not of a peer" >&2 ; exit 1 ; }
+	awk '/^# mvpn-mesh .* begin$/,/^# mvpn-mesh .* end$/' "$1"
+} > "$confTemp"
+mv -f "$confTemp" "$1"

@@ -2,9 +2,8 @@
 #
 # The settings of the manager: no pool, host or address of another tenant as a default,
 # a missing needed setting stops the start with its name, and one reader for the
-# service and the commands. The rows are in MvpnAppSettingsCheck.py, which runs against
-# the stand-in host MvpnAppRig.py builds. It needs a Python that holds the packages of
-# data/vpnmanager-app/requirements.txt: name it in MVPN_APP_PYTHON.
+# service and the commands.
+# Needs MVPN_APP_PYTHON: a Python with data/vpnmanager-app/requirements.txt.
 
 set -eu
 

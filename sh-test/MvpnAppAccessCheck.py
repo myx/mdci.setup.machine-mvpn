@@ -90,20 +90,20 @@ checkRow("a person with no manager role cannot change a login",
          and accountStore.read("alice")["alice-phone"]["ike-password"] == "secret-1b")
 
 answer = askRequest("alice", False, None, SwanList(kind="swan_list"))
-checkRow("a list holds the logins the person created, with their secrets",
+checkRow("a list holds the logins the person created, with every secret masked",
          listedIds(answer) == ["alice-phone", "alice-tablet", "alice-watch"]
-         and {row.swan_id: row.swan_secret for row in answer.slugs}["alice-phone"] == "secret-1b")
+         and all(row.swan_secret == "********" for row in answer.slugs))
 answer = askRequest("carol", False, None, SwanList(kind="swan_list"))
-checkRow("a list for the user named on a login holds it, with its secret in clear",
+checkRow("a list for the user named on a login holds it, with its secret masked",
          listedIds(answer) == ["alice-phone"]
-         and answer.slugs[0].swan_secret == "secret-1b")
+         and answer.slugs[0].swan_secret == "********")
 answer = askRequest("bob", False, None, SwanList(kind="swan_list"))
 checkRow("a list for a person who is both owner and user holds both kinds of login",
          listedIds(answer) == ["alice-tablet", "bob-laptop"])
 answer = askRequest("erin", False, None, SwanList(kind="swan_list"))
-checkRow("a list for a plain user holds the login made for them, with its secret in clear",
+checkRow("a list for a plain user holds the login made for them, with its secret masked",
          listedIds(answer) == ["alice-watch"]
-         and answer.slugs[0].swan_secret == "secret-4")
+         and answer.slugs[0].swan_secret == "********")
 checkRow("a list for a name that owns no login and is on no login is empty",
          listedIds(askRequest("frank", False, None, SwanList(kind="swan_list"))) == [])
 
@@ -123,8 +123,10 @@ checkRow("a person with no administrator right cannot turn observer state on",
          askRequest("alice", False, None, SwanSetObserver(kind="swan_set_observer")) == "AuthFailed")
 checkRow("an administrator turning observer state on gets the state answer",
          kindOf(askRequest("frank", True, None, SwanSetObserver(kind="swan_set_observer"))) == "swan_state")
-checkRow("turning observer state off is answered with a state for a plain person too",
-         kindOf(askRequest("carol", False, None, SwanUnsetObserver(kind="swan_unset_observer"), state="observer")) == "swan_state")
+checkRow("a person with no administrator right cannot turn observer state off",
+         askRequest("carol", False, None, SwanUnsetObserver(kind="swan_unset_observer"), state="observer") == "AuthFailed")
+checkRow("an administrator turning observer state off gets the state answer, with their own logins alone",
+         listedIds(askRequest("frank", True, None, SwanUnsetObserver(kind="swan_unset_observer"), state="observer")) == [])
 
 hostRig.saList[:] = [
     {"sa-one": {
@@ -249,6 +251,12 @@ checkRow("a list marks a login online in awg when its handshake is inside the ha
          and recentPhone.awg_last_login_at == now
          and recentPhone.awg_bytes_in == 300
          and recentPhone.awg_bytes_out == 400)
+hostRig.breakTool("wg")
+answer = askRequest("alice", False, None, SwanList(kind="swan_list"))
+checkRow("with the wg tool failing a list is still answered, and still carries the awg state",
+         kindOf(answer) == "swan_state"
+         and {row.swan_id: row for row in answer.slugs}["alice-phone"].awg_is_online is True)
+hostRig.breakTool("wg", False)
 
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

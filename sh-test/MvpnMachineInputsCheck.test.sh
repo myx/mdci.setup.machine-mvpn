@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
 #
-# No input of the machine fails silently. Every MVPN_ name a fragment of the
-# machine reads is found by reading the fragments, and each must be one of
-# three: named in a loud guard of a fragment of the machine or of the feature,
-# which runs first, defined with a value in either project.inf, or listed here
-# as one that may be empty, with the reason. A name between two @ is a
-# placeholder of a template file and no input. A name the fragment writes as a
-# setting is no input, so a read is a name the fragment expands with $ or
-# loops over in a for list.
+# Every MVPN_ name a machine fragment reads is in a loud guard of the machine or
+# the feature, has a default in a project.inf, or is listed here as may-be-empty.
 # A loud guard is a for list at the start of a line, a test of the form
 # [ -n "${NAME:-}" ] || { echo "ERROR, or a case over "${NAME:-}".
 
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
 set -eu
 
 machineRoot="$( cd "$( dirname "$0" )/.." && pwd )"
@@ -36,7 +31,7 @@ guardedNames=" $( {
 	sed -n 's/^case "\${\(MVPN_[A-Z0-9_]*\):-}" in$/\1/p' "$featureRoot"/host/install/feature-mvpn.*.txt "$machineRoot"/host/install/machine-mvpn.*.txt
 } | tr '\n' ' ' )"
 definedNames=" $( sed -n 's/^.*context-variable:\(MVPN_[A-Z0-9_]*\):define:.*$/\1/p' "$featureRoot/project.inf" "$machineRoot/project.inf" | tr '\n' ' ' )"
-readNames="$( LC_ALL=C awk -f "$machineRoot/sh-test/MvpnMachineInputsNames.awk" "$machineRoot"/host/install/machine-mvpn.*.txt | LC_ALL=C sort -u )"
+readNames="$( awk -f "$machineRoot/sh-test/MvpnMachineInputsNames.awk" "$machineRoot"/host/install/machine-mvpn.*.txt | sort -u )"
 
 check "the fragments read some names, and some are guarded and some defined" '[ -n "$readNames" ] && [ "$guardedNames" != " " ] && [ "$definedNames" != " " ]'
 for inputName in $readNames ; do

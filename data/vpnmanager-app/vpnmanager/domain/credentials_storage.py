@@ -1,3 +1,4 @@
+import re
 from collections import defaultdict
 from os.path import getmtime
 from typing import Set
@@ -10,7 +11,7 @@ from vpnmanager.util.atomic import AtomicOpen
 
 class CredentialsStorage:
     def __init__(self, export_path=None):
-        self.export_path = export_path or vpnmanager.config.CREDENTIALS_EXPORT_PATH
+        self.export_path = export_path or getattr(vpnmanager.config, 'CREDENTIALS_EXPORT_PATH', None)
         self._last_read = 0
         self.users_map = defaultdict(defaultdict)
 
@@ -31,8 +32,9 @@ class CredentialsStorage:
             self.users_map[username][slug] = User(
                 alias=slug,
                 user=username,
-                framed_ipv6_address=get_ipv6_by_offset(offset),
-                framed_ip_address=get_ipv4_by_offset(offset),
+                # a framed address is of IPsec alone: OpenVPN takes its addresses from the client files
+                framed_ipv6_address=get_ipv6_by_offset(offset) if vpnmanager.config.IPSEC_ENABLED else None,
+                framed_ip_address=get_ipv4_by_offset(offset) if vpnmanager.config.IPSEC_ENABLED else None,
             )
 
         self.users_map[username][slug].cleartext_password = secret
@@ -52,7 +54,12 @@ class CredentialsStorage:
     def export(self):
         with AtomicOpen(self.export_path, 'w') as f:
             for user in self.users:
-                f.write(user.to_string())
+                # FreeRADIUS expands a percent sign, and a quote or a backslash ends the value: such a login is
+                # written as rejected, whoever stored it
+                if re.search(r'["\\%\x00-\x1f\x7f]', user.cleartext_password or ''):
+                    f.write(f'{user.user}-{user.alias} Auth-Type := Reject\n')
+                else:
+                    f.write(user.to_string())
         # os.system('sudo service radiusd reload')
 
     @property
@@ -86,14 +93,15 @@ class CredentialsStorage:
                     username, alias = login_name.split('-', maxsplit=1)
                     current_alias = User(user=username, alias=alias)
                     aliases.add(current_alias)
-                    for prop in rest.split(','):
+                    # a comma inside a quoted value, a password among them, parts nothing
+                    for prop in re.findall(r'(?:"[^"]*"|[^,])+', rest):
                         current_alias.read_attribute(prop)
         self._last_read = getmtime(self.export_path)
 
         if len(aliases) == 0:
             return
 
-        aliases = sorted(aliases, key=lambda x: x.framed_ipv6_address)
+        aliases = sorted(aliases, key=lambda x: str(x.framed_ipv6_address))
         usernames = set()
         for alias in aliases:
             if alias.user not in usernames:
@@ -118,8 +126,8 @@ class CredentialsStorage:
         self.users_map[username][slug] = User(
             alias=slug,
             user=username,
-            framed_ipv6_address=get_ipv6_by_offset(offset),
-            framed_ip_address=get_ipv4_by_offset(offset),
+            framed_ipv6_address=get_ipv6_by_offset(offset) if vpnmanager.config.IPSEC_ENABLED else None,
+            framed_ip_address=get_ipv4_by_offset(offset) if vpnmanager.config.IPSEC_ENABLED else None,
         )
         self.users_map[username][slug].cleartext_password = secret
         if blocked:

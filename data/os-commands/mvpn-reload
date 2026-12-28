@@ -3,6 +3,7 @@
 # writes the certificate names into swanctl.conf, and reloads nginx and strongSwan.
 # certbot runs it after a renewal, and the install after it wrote swanctl.conf.
 
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
 set -e
 
 . /usr/local/etc/mvpn/machine.conf
@@ -14,9 +15,8 @@ if [ -f /usr/local/etc/swanctl/swanctl.conf ] ; then
 
 	# one file a certificate of the chain: strongSwan sends them all to the client
 	rm -f /usr/local/etc/swanctl/x509/*
-	awk -v filePrefix=/usr/local/etc/swanctl/x509/cert- '/^-----BEGIN CERTIFICATE-----/ { certIndex++ ; } certIndex { print > ( filePrefix sprintf( "%02d", certIndex ) ) ; }' "/usr/local/etc/letsencrypt/live/$mvpnName/fullchain.pem"
-	certNames="$( cd /usr/local/etc/swanctl/x509 && ls | tr '\n' ',' )"
-	[ -n "$certNames" ] || { echo "ERROR: the chain certbot holds for $mvpnName has no certificate" >&2 ; exit 1 ; }
+	awk -v filePrefix=/usr/local/etc/swanctl/x509/cert- -f "${0%/*}/mvpn-reload.awk" "/usr/local/etc/letsencrypt/live/$mvpnName/fullchain.pem"
+	certNames="$( cd /usr/local/etc/swanctl/x509 && [ -f cert-01 ] && printf '%s,' cert-* )" || { echo "ERROR: the chain certbot holds for $mvpnName has no certificate" >&2 ; exit 1 ; }
 
 	(
 		confTemp="$( mktemp /usr/local/etc/swanctl/swanctl.conf.XXXXXX )"

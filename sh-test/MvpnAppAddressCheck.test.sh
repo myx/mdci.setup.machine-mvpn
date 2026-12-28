@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 #
 # The address of an offset in each pool the application serves, read from the pool
-# settings of its environment. The rows are in MvpnAppAddressCheck.py, which needs a
-# Python that holds the packages of data/vpnmanager-app/requirements.txt: name it in
-# MVPN_APP_PYTHON.
+# settings of its environment.
+# Needs MVPN_APP_PYTHON: a Python with data/vpnmanager-app/requirements.txt.
 
 set -eu
 

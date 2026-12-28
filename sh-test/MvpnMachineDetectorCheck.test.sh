@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
 #
-# The detector fragment places the suricata rules and settings, keeps the
-# threshold file clean of the rows a running detector added, writes the two
-# files the detector daemon reads, and marks the detector installed for its
-# firewall rule file. Suricata watches the pool of each protocol that is on,
-# and the rule file copies only those pools to it. The fragment runs with
-# /usr/local/etc and /var moved into the check folder and the host commands
-# replaced by stubs that log their call.
-# The stub folder stands before the PATH of the caller: a command of the
-# fragment that no stub names runs as the host has it. kill is one, and the
-# process id the check gives it is above any the host uses.
+# The detector fragment and its firewall rule file, run with /usr/local/etc and
+# /var moved into the check folder and the host commands as stubs.
+# The stub folder stands before the PATH of the caller: a command that no stub
+# names runs as the host has it. kill is one, given a process id above any in use.
 
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
 set -eu
 
 machineRoot="$( cd "$( dirname "$0" )/.." && pwd )"
@@ -70,13 +65,13 @@ printf '%s\n' '99999999' > "$checkRoot/var/run/bt_block_daemon.pid"
 check "a machine with every protocol on installs the detector" 'runDetector $allWords MVPN_DETECTOR_SLACK_TOKEN=slack-token MVPN_DETECTOR_SLACK_CHANNEL=C0TEST'
 check "the rules are placed as the package holds them" 'cmp -s "$machineRoot/data/mvpn-machine/bt.rules" "$checkRoot/etc/suricata/rules/bt.rules"'
 check "the settings watch the three pools and keep the suricata variable" 'grep -q -x "    HOME_NET: \"\[10.0.0.0/16, 10.1.0.0/16, 10.2.0.0/16\]\"" "$checkRoot/etc/suricata/suricata.yaml" && grep -q -x "    EXTERNAL_NET: \"!\$HOME_NET\"" "$checkRoot/etc/suricata/suricata.yaml" && ! grep -q "@MVPN_" "$checkRoot/etc/suricata/suricata.yaml"'
-check "the threshold file loses the suppress rows and old limits, keeps other rows, and has one limit a rule" '[ "$( cat "$checkRoot/etc/suricata/threshold.conf" )" = "keep this row
+check "the threshold file loses the suppress rows and old limits, keeps other rows, and has one limit a rule" '[ "$( < "$checkRoot/etc/suricata/threshold.conf" )" = "keep this row
 event_filter gen_id 1, sig_id 9003, type limit, track by_src, count 1, seconds 300
 event_filter gen_id 1, sig_id 9004, type limit, track by_src, count 1, seconds 300
 event_filter gen_id 1, sig_id 9005, type limit, track by_src, count 1, seconds 300
 event_filter gen_id 1, sig_id 9006, type limit, track by_src, count 1, seconds 300" ]'
-check "the daemon reads the Slack settings and the tunnel pools from files closed to others" '[ "$( cat "$checkRoot/etc/bt-block/slack.env" )" = "BT_SLACK_TOKEN=\"slack-token\"
-BT_SLACK_CHANNEL=\"C0TEST\"" ] && [ "$( cat "$checkRoot/etc/bt-block/pools.conf" )" = "WG_POOL=\"10.1.0.0/16\"
+check "the daemon reads the Slack settings and the tunnel pools from files closed to others" '[ "$( < "$checkRoot/etc/bt-block/slack.env" )" = "BT_SLACK_TOKEN=\"slack-token\"
+BT_SLACK_CHANNEL=\"C0TEST\"" ] && [ "$( < "$checkRoot/etc/bt-block/pools.conf" )" = "WG_POOL=\"10.1.0.0/16\"
 AWG_POOL=\"10.2.0.0/16\"" ] && [ "$( ls -l "$checkRoot/etc/bt-block/slack.env" "$checkRoot/etc/bt-block/pools.conf" | cut -c1-10 | tr "\n" " " )" = "-rw------- -rw------- " ]'
 check "no scratch file is left beside the files it wrote" '[ "$( ls -A "$checkRoot/etc/suricata" | tr "\n" " " )" = "rules suricata.yaml threshold.conf " ]'
 check "the divert module, the tunnel filter setting and the two services are set" 'grep -q -x "myx.common lib/setLoaderConf ipdivert_load \"yes\"" "$checkRoot/calls.log" && grep -q -x "myx.common lib/setSysctlConf net.inet.ipsec.filtertunnel 1" "$checkRoot/calls.log" && grep -q -x "sysrc suricata_enable=YES" "$checkRoot/calls.log" && grep -q -x "sysrc bt_block_daemon_enable=YES" "$checkRoot/calls.log"'
@@ -93,7 +88,7 @@ ipfw -q add 99 count ip from any to any via enc0" ]'
 
 newHost "ike wireguard"
 check "a machine with AmneziaWG off and no Slack settings installs the detector" 'runDetector $( printf "%s\n" $allWords | grep -v "AMNEZIAWG" ) MVPN_AMNEZIAWG=no'
-check "the settings watch two pools, and the daemon gets an empty AmneziaWG pool and no token" 'grep -q -x "    HOME_NET: \"\[10.0.0.0/16, 10.1.0.0/16\]\"" "$checkRoot/etc/suricata/suricata.yaml" && [ "$( cat "$checkRoot/etc/bt-block/pools.conf" )" = "WG_POOL=\"10.1.0.0/16\"
+check "the settings watch two pools, and the daemon gets an empty AmneziaWG pool and no token" 'grep -q -x "    HOME_NET: \"\[10.0.0.0/16, 10.1.0.0/16\]\"" "$checkRoot/etc/suricata/suricata.yaml" && [ "$( < "$checkRoot/etc/bt-block/pools.conf" )" = "WG_POOL=\"10.1.0.0/16\"
 AWG_POOL=\"\"" ] && [ "$( sed -n 1p "$checkRoot/etc/bt-block/slack.env" )" = "BT_SLACK_TOKEN=\"\"" ]'
 check "the rule file has no AmneziaWG row" 'runRules && [ "$( sed -n "s/^ipfw -q add \([0-9]*\) .*$/\1/p" "$checkRoot/rules.out" | sort -n | tr "\n" " " )" = "91 92 94 95 96 99 " ]'
 

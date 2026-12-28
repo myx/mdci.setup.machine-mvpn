@@ -1,0 +1,27 @@
+#!/usr/local/vpnmanager_venv/bin/python3 -I
+"""mvpn-swan list | terminate <number> - the two strongSwan calls of the manager, run as root.
+
+The charon socket loads connections whose scripts run as root, so the manager is not given it.
+"""
+
+import json
+import sys
+
+import vici
+
+
+def plainValue(rawValue):
+    if isinstance(rawValue, dict):
+        return {fieldName: plainValue(fieldPart) for fieldName, fieldPart in rawValue.items()}
+    if isinstance(rawValue, list):
+        return [plainValue(fieldPart) for fieldPart in rawValue]
+    return rawValue.decode(errors="replace") if isinstance(rawValue, bytes) else rawValue
+
+
+if sys.argv[1:] == ["list"]:
+    print(json.dumps([plainValue(ikeSa) for ikeSa in vici.Session().list_sas()]))
+elif len(sys.argv) == 3 and sys.argv[1] == "terminate" and sys.argv[2].isdigit():
+    for _ in vici.Session().request("terminate", {"ike-id": sys.argv[2], "force": True}) or ():
+        pass
+else:
+    sys.exit("syntax: mvpn-swan list | terminate <number>")

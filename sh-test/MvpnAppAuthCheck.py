@@ -32,7 +32,7 @@ def checkRow(rowTitle, rowHolds):
 from ecdsa import SigningKey, NIST256p
 from jose import jwt
 
-from vpnmanager.domain.authoriztion_provider import authorize
+from vpnmanager.domain.authorization_provider import authorize
 
 PAYLOAD = {"username": "alice", "is_admin": False, "role": "manager", "state": None}
 
@@ -64,19 +64,19 @@ checkRow("a token with no kid in its header is refused",
 checkRow("a token signed with a shared secret is refused",
          authorizeToken(jwt.encode(PAYLOAD, "some-shared-secret", algorithm="HS256")) == "AuthFailed")
 
-with open("vpnmanager/domain/authoriztion_provider.py") as providerFile:
+with open("vpnmanager/domain/authorization_provider.py") as providerFile:
     providerText = providerFile.read()
 checkRow("the code holds no public key and no shared secret",
          "BEGIN PUBLIC KEY" not in providerText and "JWT_SECRET" not in providerText
          and "HS256" not in providerText and "create_token" not in providerText)
 
 childEnv = {key: value for key, value in os.environ.items() if key != "MVPN_JWKS_PATH"}
-start = subprocess.run([sys.executable, "-c", "import vpnmanager.domain.authoriztion_provider"],
+start = subprocess.run([sys.executable, "-c", "import vpnmanager.domain.authorization_provider"],
                        env=childEnv, capture_output=True, text=True)
 checkRow("a start with no instance key file setting stops and names the setting",
          start.returncode != 0 and "MVPN_JWKS_PATH" in start.stderr)
 childEnv["MVPN_JWKS_PATH"] = os.path.join(hostRig.rootPath, "data", "absent.json")
-start = subprocess.run([sys.executable, "-c", "import vpnmanager.domain.authoriztion_provider"],
+start = subprocess.run([sys.executable, "-c", "import vpnmanager.domain.authorization_provider"],
                        env=childEnv, capture_output=True, text=True)
 checkRow("a start whose instance key file is missing stops and names the file",
          start.returncode != 0 and "absent.json" in start.stderr)
@@ -88,7 +88,7 @@ for brokenName, brokenText, brokenWord in (
     childEnv["MVPN_JWKS_PATH"] = os.path.join(hostRig.rootPath, "data", brokenName)
     with open(childEnv["MVPN_JWKS_PATH"], "w") as brokenFile:
         brokenFile.write(brokenText)
-    start = subprocess.run([sys.executable, "-c", "import vpnmanager.domain.authoriztion_provider"],
+    start = subprocess.run([sys.executable, "-c", "import vpnmanager.domain.authorization_provider"],
                            env=childEnv, capture_output=True, text=True)
     checkRow("a start whose instance key file " + brokenWord + " stops and says so, with no trace: " + brokenName,
              start.returncode != 0 and brokenName in start.stderr and brokenWord in start.stderr

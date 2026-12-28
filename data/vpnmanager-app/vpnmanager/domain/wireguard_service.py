@@ -15,7 +15,7 @@ class WGService:
     _peers = None
 
     def __init__(self, config_path=None, keyattr='PublicKey'):
-        self.filename = config_path or vpnmanager.config.WG_CONFIG_PATH
+        self.filename = config_path or getattr(vpnmanager.config, 'WG_CONFIG_PATH', None)
         self.keyattr = keyattr
         self.lines = []
         self.initialize_file()
@@ -164,6 +164,8 @@ class WGService:
         result = []
         if section_firstline > 0:
             result.extend(self.lines[0:section_firstline])
+        # mvpn-mesh marks its block of peers with comments, which may stand at the end of the section before it
+        result.extend(line for line in self.lines[section_firstline:section_lastline + 1] if line.startswith('# mvpn-mesh '))
         result.extend(self.lines[(section_lastline + 1):])
         self.lines = result
         # Invalidate data cache
@@ -279,7 +281,7 @@ class WGService:
         # Append #! to lines
         for i, line in enumerate(self.lines):
             prefix = ''
-            if section_firstline <= i <= section_lastline:
+            if section_firstline <= i <= section_lastline and not line.startswith('# mvpn-mesh '):
                 prefix = '#! '
             result.append(prefix + line)
         self.lines = result
@@ -338,8 +340,16 @@ class WGService:
         self.enable_peer(public_key)
 
     def reset_all(self):
+        # the peers of the block mvpn-mesh keeps are not the manager's to remove
+        mesh_keys, in_mesh = set(), False
+        for line in self.lines:
+            if line.startswith('# mvpn-mesh '):
+                in_mesh = line.endswith(' begin')
+            elif in_mesh and line.startswith(self.keyattr):
+                mesh_keys.add(self.parse_line(line)[1][0])
         for key in self.peers:
-            self.del_peer(key)
+            if key not in mesh_keys:
+                self.del_peer(key)
 
     def fill(self, username, private_key, offset, blocked=None):
         public_key = get_publickey(private_key)

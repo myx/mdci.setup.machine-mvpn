@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 
-# RADIUS and tincd go first: the application reloads both through its hook, and a reload must find a running process
+# RADIUS goes first: the application reloads it through its hook, and a reload must find a running process
 service radiusd restart
-! service tincd enabled 2> /dev/null || service tincd restart
 
 /usr/local/sbin/vpnmanager-upgrade
 
@@ -16,3 +15,9 @@ service nginx upgrade || service nginx start
 
 [ "$MVPN_WIREGUARD" != yes ] || service wireguard restart < /dev/null > /dev/null 2>&1
 [ "$MVPN_AMNEZIAWG" != yes ] || service amnezia restart < /dev/null > /dev/null 2>&1
+if [ "$MVPN_OPENVPN" = yes ] ; then
+	# a firewall loaded before OpenVPN was switched on holds none of its rules
+	ipfw list 509 > /dev/null 2>&1 || service ipfw restart < /dev/null > /dev/null 2>&1
+	service openvpn restart < /dev/null > /dev/null 2>&1
+	service openvpn_tcp restart < /dev/null > /dev/null 2>&1
+fi

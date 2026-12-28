@@ -2,14 +2,32 @@
 
 [ -n "${MVPN_JWKS:-}" ] || { echo "ERROR: MVPN_JWKS is not set in the instance project: the portal keys the manager trusts" >&2 ; exit 1 ; }
 
-# the service runs as its own user, made here. It writes the RADIUS users file, and reads the charon socket only wheel may read
-myx.common lib/installUser mvpn "VPN service"
-myx.common lib/installUserGroupMembership mvpn freeradius
-chmod g+rw /usr/local/etc/raddb/users
-myx.common lib/installUserGroupMembership mvpn wheel
-sysrc vpnmanager_user=mvpn
+# wg-quick runs these lines of a tunnel conf as root. An earlier install let the service write the confs, so one that holds them is not used
+for confPath in /usr/local/etc/wireguard/wg0.conf /usr/local/etc/amnezia/awg0.conf ; do
+	[ ! -f "$confPath" ] || ! grep -q -i -E "^[[:space:]]*(Pre|Post)(Up|Down)[[:space:]]*=" "$confPath" || { echo "ERROR: $confPath holds a PreUp, PostUp, PreDown or PostDown line, and this package writes none: read it and remove the line" >&2 ; exit 1 ; }
+done
 
-mkdir -p /usr/local/etc/vpnmanager/accounts /usr/local/etc/vpnmanager/data
+# the service runs as its own user, made once, with no login, no home of its own and no group that reaches root: wheel holds the charon socket, and freeradius the RADIUS files. A user that stands is left as it is: root writes nothing under a home the service owns
+id mvpn > /dev/null 2>&1 || pw useradd mvpn -c "VPN service" -d /var/empty -s /bin/sh
+pw groupmod wheel -d mvpn > /dev/null 2>&1 || :
+pw groupmod freeradius -d mvpn > /dev/null 2>&1 || :
+chmod g-w /usr/local/etc/raddb/users
+
+# root reads and writes in the manager folder, so root owns it: the service makes no file and no link there
+[ ! -h /usr/local/etc/vpnmanager ] || { echo "ERROR: /usr/local/etc/vpnmanager is a link" >&2 ; exit 1 ; }
+mkdir -p /usr/local/etc/vpnmanager
+chown root:mvpn /usr/local/etc/vpnmanager
+chmod 750 /usr/local/etc/vpnmanager
+for entryName in .env jwks.json vpnmanager.lock radius.users wg0.peers awg0.peers swan-cluster.conf accounts data ; do
+	[ ! -h "/usr/local/etc/vpnmanager/$entryName" ] || { echo "ERROR: /usr/local/etc/vpnmanager/$entryName is a link" >&2 ; exit 1 ; }
+done
+# the two folders of the service. What they held for another owner is handed over once, while the service cannot write there
+for folderName in accounts data ; do
+	mkdir -p "/usr/local/etc/vpnmanager/$folderName"
+	[ "$( ls -ld "/usr/local/etc/vpnmanager/$folderName" | awk '{ print $3 }' )" = mvpn ] || chown -R mvpn "/usr/local/etc/vpnmanager/$folderName"
+	# the account files hold the secrets and the private keys of the logins
+	chmod 750 "/usr/local/etc/vpnmanager/$folderName"
+done
 
 # the portal keys the manager trusts, written whole from the instance project; they are public keys
 (
@@ -17,9 +35,8 @@ mkdir -p /usr/local/etc/vpnmanager/accounts /usr/local/etc/vpnmanager/data
 	jwksTemp="$( mktemp /usr/local/etc/vpnmanager/jwks.json.XXXXXX )"
 	trap 'rm -f -- "$jwksTemp"' EXIT
 	printf '%s\n' "$MVPN_JWKS" > "$jwksTemp"
-	[ -f /usr/local/etc/vpnmanager/jwks.json ] || : > /usr/local/etc/vpnmanager/jwks.json
-	chmod 644 /usr/local/etc/vpnmanager/jwks.json
-	cat "$jwksTemp" > /usr/local/etc/vpnmanager/jwks.json
+	chmod 644 "$jwksTemp"
+	mv -f "$jwksTemp" /usr/local/etc/vpnmanager/jwks.json
 )
 
 # one switch for each backend of the application, set from the protocol switches of the instance project
@@ -43,7 +60,7 @@ if [ "$MVPN_OPENVPN" = yes ] ; then openvpnEnabled=true ; fi
 			MVPN_LOCK_FILE_PATH /usr/local/etc/vpnmanager/vpnmanager.lock \
 			MVPN_SWAN_CLUSTER_CONFIG_PATH /usr/local/etc/vpnmanager/swan-cluster.conf \
 			MVPN_OS_RELATED_DIR_PATH /usr/local/etc/vpnmanager/data \
-			MVPN_CREDENTIALS_EXPORT_PATH /usr/local/etc/raddb/users \
+			MVPN_CREDENTIALS_EXPORT_PATH /usr/local/etc/vpnmanager/radius.users \
 			MVPN_JWKS_PATH /usr/local/etc/vpnmanager/jwks.json \
 			MVPN_CORS_ORIGINS "*" \
 			MVPN_IPSEC_ENABLED "$ipsecEnabled" \
@@ -54,13 +71,14 @@ if [ "$MVPN_OPENVPN" = yes ] ; then openvpnEnabled=true ; fi
 			MVPN_SWAN_VPN_POOL_IPV6 "$MVPN_POOL_IPV6_IKE" \
 			MVPN_WG_VPN_POOL_IPV4 "$MVPN_POOL_IPV4_WIREGUARD" \
 			MVPN_WG_VPN_POOL_IPV6 "$MVPN_POOL_IPV6_WIREGUARD" \
-			MVPN_WG_CONFIG_PATH /usr/local/etc/wireguard/wg0.conf \
+			MVPN_WG_CONFIG_PATH /usr/local/etc/vpnmanager/wg0.peers \
 			MVPN_WG_SERVER_PRIVATE "$( sed -n 's/^PrivateKey = //p' /usr/local/etc/wireguard/wg0.conf )" \
 			MVPN_WG_SERVER_HOST "$MVPN_NAME" \
 			MVPN_WG_SERVER_PORT "$MVPN_WIREGUARD_PORT" \
-			MVPN_OS_CONFIGS_HOOK_COMMAND /usr/local/sbin/mvpn-hook
+			MVPN_OS_CONFIGS_HOOK_COMMAND /usr/local/sbin/mvpn-hook \
+			MVPN_SWAN_COMMAND /usr/local/sbin/mvpn-swan
 		[ "$MVPN_AMNEZIAWG" != yes ] || printf "export %s='%s'\n" \
-			MVPN_AWG_CONFIG_PATH /usr/local/etc/amnezia/awg0.conf \
+			MVPN_AWG_CONFIG_PATH /usr/local/etc/vpnmanager/awg0.peers \
 			MVPN_AWG_SERVER_PRIVATE "$( sed -n 's/^PrivateKey = //p' /usr/local/etc/amnezia/awg0.conf )" \
 			MVPN_AWG_SERVER_HOST "$MVPN_NAME" \
 			MVPN_AWG_SERVER_PORT "$MVPN_AMNEZIAWG_PORT" \
@@ -75,24 +93,55 @@ if [ "$MVPN_OPENVPN" = yes ] ; then openvpnEnabled=true ; fi
 			MVPN_AWG_H2 "$MVPN_AMNEZIAWG_H2" \
 			MVPN_AWG_H3 "$MVPN_AMNEZIAWG_H3" \
 			MVPN_AWG_H4 "$MVPN_AMNEZIAWG_H4"
+		[ "$MVPN_OPENVPN" != yes ] || printf "export %s='%s'\n" \
+			MVPN_OPENVPN_SERVER_HOST "$MVPN_NAME" \
+			MVPN_OPENVPN_UDP_PORT "$MVPN_OPENVPN_UDP_PORT" \
+			MVPN_OPENVPN_TCP_PORT "$MVPN_OPENVPN_TCP_PORT" \
+			MVPN_OPENVPN_CA_PATH /usr/local/etc/openvpn/pki/ca.crt \
+			MVPN_OPENVPN_TLS_CRYPT_PATH /usr/local/etc/openvpn/pki/tls-crypt.key \
+			MVPN_OPENVPN_UDP_CCD_PATH /usr/local/etc/openvpn/ccd-udp \
+			MVPN_OPENVPN_TCP_CCD_PATH /usr/local/etc/openvpn/ccd-tcp \
+			MVPN_OPENVPN_UDP_MANAGEMENT_PATH /usr/local/etc/openvpn/run/mgmt-udp.sock \
+			MVPN_OPENVPN_TCP_MANAGEMENT_PATH /usr/local/etc/openvpn/run/mgmt-tcp.sock \
+			MVPN_OPENVPN_UDP_VPN_POOL_IPV4 "$MVPN_POOL_IPV4_OPENVPN_UDP" \
+			MVPN_OPENVPN_UDP_VPN_POOL_IPV6 "$MVPN_POOL_IPV6_OPENVPN_UDP" \
+			MVPN_OPENVPN_TCP_VPN_POOL_IPV4 "$MVPN_POOL_IPV4_OPENVPN_TCP" \
+			MVPN_OPENVPN_TCP_VPN_POOL_IPV6 "$MVPN_POOL_IPV6_OPENVPN_TCP"
 	} > "$envTemp"
-	# rc reads the file as shell, and the commands of the application read it with dotenv. Both read a value in single quotes the same where it holds no quote and no backslash
+	# the application reads the file with dotenv, which takes a value in single quotes as written only where it holds no quote and no backslash
 	quoteChar=$'\047'
-	! grep -q -v "^export [A-Z0-9_]*=$quoteChar[^$quoteChar\\\\]*$quoteChar\$" "$envTemp" || { echo "ERROR: a value of the service environment holds a quote or a backslash, which its two readers read differently" >&2 ; exit 1 ; }
-	[ -f /usr/local/etc/vpnmanager/.env ] || : > /usr/local/etc/vpnmanager/.env
-	chmod 640 /usr/local/etc/vpnmanager/.env
-	chgrp mvpn /usr/local/etc/vpnmanager/.env
-	cat "$envTemp" > /usr/local/etc/vpnmanager/.env
+	! grep -q -v "^export [A-Z0-9_]*=$quoteChar[^$quoteChar\\\\]*$quoteChar\$" "$envTemp" || { echo "ERROR: a value of the service environment holds a quote or a backslash, which its reader would change" >&2 ; exit 1 ; }
+	chmod 640 "$envTemp"
+	chgrp mvpn "$envTemp"
+	mv -f "$envTemp" /usr/local/etc/vpnmanager/.env
 )
 
-# the application writes the peers into the tunnel confs the feature made for root alone
-chgrp -R mvpn /usr/local/etc/wireguard
-chmod 770 /usr/local/etc/wireguard
-chmod 660 /usr/local/etc/wireguard/wg0.conf
+# wg-quick runs the PostUp lines of a tunnel conf as root: the confs stay with root, also where an earlier install opened them
+chown -R root:wheel /usr/local/etc/wireguard
+chmod 700 /usr/local/etc/wireguard
+chmod 600 /usr/local/etc/wireguard/wg0.conf
 if [ "$MVPN_AMNEZIAWG" = yes ] ; then
-	chgrp -R mvpn /usr/local/etc/amnezia
-	chmod 770 /usr/local/etc/amnezia
-	chmod 660 /usr/local/etc/amnezia/awg0.conf
+	chown -R root:wheel /usr/local/etc/amnezia
+	chmod 700 /usr/local/etc/amnezia
+	chmod 600 /usr/local/etc/amnezia/awg0.conf
+fi
+
+# the lock, and the files from which the hook writes the tunnel confs and the RADIUS users file: the service writes into them in place
+for writtenName in vpnmanager.lock radius.users $( [ "$MVPN_WIREGUARD" != yes ] || echo wg0.peers ) $( [ "$MVPN_AMNEZIAWG" != yes ] || echo awg0.peers ) ; do
+	[ -f "/usr/local/etc/vpnmanager/$writtenName" ] || : > "/usr/local/etc/vpnmanager/$writtenName"
+	chgrp mvpn "/usr/local/etc/vpnmanager/$writtenName"
+	chmod 660 "/usr/local/etc/vpnmanager/$writtenName"
+done
+
+# of OpenVPN the application reads the CA certificate and the tls-crypt key, writes the client folders and reaches the management sockets. It gets no private key
+if [ "$MVPN_OPENVPN" = yes ] ; then
+	chgrp mvpn /usr/local/etc/openvpn/pki /usr/local/etc/openvpn/pki/tls-crypt.key /usr/local/etc/openvpn/run /usr/local/etc/openvpn/ccd-udp /usr/local/etc/openvpn/ccd-tcp
+	chmod 750 /usr/local/etc/openvpn/pki /usr/local/etc/openvpn/run
+	chmod 640 /usr/local/etc/openvpn/pki/tls-crypt.key
+	chmod 644 /usr/local/etc/openvpn/pki/ca.crt
+	# the server dropped root and reads the client folders as their owner
+	chown openvpn:mvpn /usr/local/etc/openvpn/ccd-udp /usr/local/etc/openvpn/ccd-tcp
+	chmod 570 /usr/local/etc/openvpn/ccd-udp /usr/local/etc/openvpn/ccd-tcp
 fi
 
 sysrc vpnmanager_enable=YES

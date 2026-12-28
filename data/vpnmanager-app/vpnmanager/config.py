@@ -43,12 +43,34 @@ JWKS_PATH = requiredSetting(f"{PREFIX}_JWKS_PATH")
 SWAN_CLUSTER_CONFIG_PATH = requiredSetting(f"{PREFIX}_SWAN_CLUSTER_CONFIG_PATH")
 OS_RELATED_DIR_PATH = requiredSetting(f"{PREFIX}_OS_RELATED_DIR_PATH")
 OS_CONFIGS_HOOK_COMMAND = requiredSetting(f"{PREFIX}_OS_CONFIGS_HOOK_COMMAND")
+# the command run through sudo for the strongSwan sessions, where the service has no access to the charon socket
+SWAN_COMMAND = os.environ.get(f"{PREFIX}_SWAN_COMMAND")
 CORS_ORIGINS = [origin.strip() for origin in requiredSetting(f"{PREFIX}_CORS_ORIGINS").split(",")]
 
-if IPSEC_ENABLED:
+# the RADIUS users file, which IPsec and OpenVPN sign in against
+if IPSEC_ENABLED or OVPN_ENABLED:
     CREDENTIALS_EXPORT_PATH = requiredSetting(f"{PREFIX}_CREDENTIALS_EXPORT_PATH")
+
+if IPSEC_ENABLED:
     SWAN_VPN_POOL_IPV6 = poolNetwork(f"{PREFIX}_SWAN_VPN_POOL_IPV6", 80)
     SWAN_VPN_POOL_IPV4 = poolNetwork(f"{PREFIX}_SWAN_VPN_POOL_IPV4", 16)
+
+if OVPN_ENABLED:
+    OVPN_SERVER_HOST = requiredSetting(f"{PREFIX}_OPENVPN_SERVER_HOST")
+    OVPN_UDP_PORT = requiredSetting(f"{PREFIX}_OPENVPN_UDP_PORT")
+    OVPN_TCP_PORT = requiredSetting(f"{PREFIX}_OPENVPN_TCP_PORT")
+    OVPN_CA_PATH = requiredSetting(f"{PREFIX}_OPENVPN_CA_PATH")
+    OVPN_TLS_CRYPT_PATH = requiredSetting(f"{PREFIX}_OPENVPN_TLS_CRYPT_PATH")
+    OVPN_UDP_CCD_PATH = requiredSetting(f"{PREFIX}_OPENVPN_UDP_CCD_PATH")
+    OVPN_TCP_CCD_PATH = requiredSetting(f"{PREFIX}_OPENVPN_TCP_CCD_PATH")
+    OVPN_UDP_MANAGEMENT_PATH = requiredSetting(f"{PREFIX}_OPENVPN_UDP_MANAGEMENT_PATH")
+    OVPN_TCP_MANAGEMENT_PATH = requiredSetting(f"{PREFIX}_OPENVPN_TCP_MANAGEMENT_PATH")
+    OVPN_UDP_VPN_POOL_IPV4 = poolNetwork(f"{PREFIX}_OPENVPN_UDP_VPN_POOL_IPV4", 16)
+    OVPN_UDP_VPN_POOL_IPV6 = poolNetwork(f"{PREFIX}_OPENVPN_UDP_VPN_POOL_IPV6", 80)
+    OVPN_TCP_VPN_POOL_IPV4 = poolNetwork(f"{PREFIX}_OPENVPN_TCP_VPN_POOL_IPV4", 16)
+    OVPN_TCP_VPN_POOL_IPV6 = poolNetwork(f"{PREFIX}_OPENVPN_TCP_VPN_POOL_IPV6", 80)
+    if OVPN_UDP_VPN_POOL_IPV4.overlaps(OVPN_TCP_VPN_POOL_IPV4) or OVPN_UDP_VPN_POOL_IPV6.overlaps(OVPN_TCP_VPN_POOL_IPV6):
+        raise SystemExit("ERROR: the OpenVPN pools of UDP and of TCP overlap")
 
 if WG_ENABLED:
     WG_CONFIG_PATH = requiredSetting(f"{PREFIX}_WG_CONFIG_PATH")

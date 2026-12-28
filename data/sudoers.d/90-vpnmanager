@@ -1,4 +1,4 @@
-%wheel ALL= NOPASSWD: /usr/sbin/service radiusd reload
-%wheel ALL= NOPASSWD: /usr/sbin/service radiusd restart
-%wheel ALL= NOPASSWD: /usr/local/sbin/mvpn-hook-root
-%wheel ALL= NOPASSWD: /usr/local/bin/awg
+Defaults:mvpn secure_path="/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"
+mvpn ALL= NOPASSWD: /usr/local/sbin/mvpn-hook-root
+mvpn ALL= NOPASSWD: /usr/local/sbin/mvpn-awg-peer
+mvpn ALL= NOPASSWD: /usr/local/sbin/mvpn-swan

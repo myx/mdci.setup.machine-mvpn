@@ -1,0 +1,35 @@
+#!/bin/sh
+#
+# auth-user-pass-verify of the OpenVPN server, via-file. $1 holds the login on its first line and
+# the secret on its second. It exits 0 where the RADIUS server of the host accepts them. With
+# auth_control_file set it answers 2 at once, and writes 1 or 0 to that file when RADIUS answered.
+
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
+
+{ IFS= read -r loginName ; IFS= read -r loginSecret ; } < "$1" || exit 1
+
+# neither value may end its quoted RADIUS attribute or start another one
+case "$loginName" in
+	(''|[!A-Za-z0-9]*|*[!A-Za-z0-9._@-]*) exit 1 ;;
+esac
+[ "${#loginName}" -le 64 ] || exit 1
+case "$loginSecret" in
+	(''|*[\"\\%]*|*[[:cntrl:]]*) exit 1 ;;
+esac
+
+# the server removes $1 once this script returns, so both values are read before the answer is left to run
+if [ -n "${auth_control_file:-}" ] ; then
+	(
+		if printf 'User-Name="%s"\nUser-Password="%s"\nMessage-Authenticator=0x00\n' "$loginName" "$loginSecret" | radclient -S /usr/local/etc/openvpn/radius.secret -t 5 -r 1 127.0.0.1:1812 auth > /dev/null 2>&1 ; then
+			echo 1
+		else
+			logger -t openvpn-auth "rejected: $loginName"
+			echo 0
+		fi > "$auth_control_file"
+	) < /dev/null > /dev/null 2>&1 &
+	exit 2
+fi
+
+printf 'User-Name="%s"\nUser-Password="%s"\nMessage-Authenticator=0x00\n' "$loginName" "$loginSecret" | radclient -S /usr/local/etc/openvpn/radius.secret -t 5 -r 1 127.0.0.1:1812 auth > /dev/null 2>&1 && exit 0
+logger -t openvpn-auth "rejected: $loginName"
+exit 1

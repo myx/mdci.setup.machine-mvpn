@@ -3,7 +3,6 @@ Requires: \
 	standard/setup.machine-freebsd \
 	standard/setup.feature-myx.common \
 	standard/setup.feature-monit \
-	standard/setup.feature-tincd \
 	standard/setup.feature-mvpn \
 
 Provides: \
@@ -11,10 +10,10 @@ Provides: \
 	\
 	image-install:exec-update-before:host/install/machine-mvpn.0.host.txt \
 	image-install:exec-update-before:host/install/machine-mvpn.1.radius.txt \
+	image-install:exec-update-before:host/install/machine-mvpn.1.openvpn.txt \
 	image-install:exec-update-before:host/install/machine-mvpn.1.certbot.txt \
 	image-install:exec-update-before:host/install/machine-mvpn.2.app.txt \
 	image-install:exec-update-before:host/install/machine-mvpn.2.nginx.txt \
-	image-install:exec-update-before:host/install/machine-mvpn.3.mesh.txt \
 	image-install:exec-update-before:host/install/machine-mvpn.3.detector.txt \
 	image-install:exec-update-after:host/install/machine-mvpn.4.restart.txt \
 	\
@@ -26,14 +25,15 @@ Provides: \
 	image-install:context-variable:OS_PACKAGES:insert:suricata \
 	\
 	image-install:context-variable:MVPN_WAN_INTERFACE:define:wan \
-	image-install:context-variable:MVPN_MESH:define:no \
-	image-install:context-variable:TINCD_NETWORK_NAME:define:swanmesh \
 	\
 	image-prepare:sync-source-files:.:data/mvpn-machine:mvpn-machine \
 	image-install:deploy-sync-files:mvpn-machine:/usr/local/mdci-files/mvpn-machine \
 	\
 	image-prepare:sync-source-files:.:data/mvpn-raddb:mvpn-raddb \
 	image-install:deploy-sync-files:mvpn-raddb:/usr/local/mdci-files/mvpn-raddb \
+	\
+	image-prepare:sync-source-files:.:data/mvpn-openvpn:mvpn-openvpn \
+	image-install:deploy-sync-files:mvpn-openvpn:/usr/local/mdci-files/mvpn-openvpn \
 	\
 	image-prepare:sync-source-files:.:data/vpnmanager-app:vpnmanager-app \
 	image-install:deploy-sync-files:vpnmanager-app:/usr/local/mdci-files/vpnmanager-app \

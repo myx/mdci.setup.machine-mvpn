@@ -1,0 +1,19 @@
+#!/bin/sh
+# mvpn-radius-users <logins> <users> - writes the RADIUS users file anew, run by mvpn-hook-root as root.
+# FreeRADIUS runs commands that a users file names, so the manager never writes it. Every line of the
+# logins of the manager is a login with a hyphen in its name, checked by its secret or rejected, or one
+# of the named reply values, or empty. The logins are read once.
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
+set -e
+
+[ ! -h "$1" ] && [ -f "$1" ] && [ -f "$2" ] || { echo "ERROR: mvpn-radius-users: $1 or $2 is not a plain file" >&2 ; exit 1 ; }
+usersText="$( cat "$1" )"
+
+printf '%s\n' "$usersText" | LC_ALL=C awk -f "${0%/*}/mvpn-radius-users.awk" || { echo "ERROR: mvpn-radius-users: $1 holds a line that is not of a login" >&2 ; exit 1 ; }
+
+usersTemp="$( mktemp "$2.XXXXXX" )"
+trap 'rm -f -- "$usersTemp"' EXIT
+# the file keeps its owner and mode
+cp -p "$2" "$usersTemp"
+printf '%s\n\n' "$usersText" > "$usersTemp"
+mv -f "$usersTemp" "$2"

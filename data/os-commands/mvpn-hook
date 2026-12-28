@@ -1,2 +1,7 @@
-#!/usr/bin/env sh
-sudo /usr/local/sbin/mvpn-hook-root
+#!/bin/sh
+# run by the manager: root is given the exit rules on stdin, and reads no file of a folder the manager writes
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
+{
+	sed 's/^/swan4 /' /usr/local/etc/vpnmanager/data/ip4-rules.txt
+	sed 's/^/swan6 /' /usr/local/etc/vpnmanager/data/ip6-rules.txt
+} | sudo /usr/local/sbin/mvpn-hook-root

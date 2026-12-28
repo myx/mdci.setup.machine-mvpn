@@ -4,6 +4,7 @@
 # the port and pool rules of each installed protocol from its rule file.
 # The text after // is kept in a rule: the traffic reports find a counter by it.
 
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
 . /usr/local/etc/mvpn/machine.conf
 fwcmd="/sbin/ipfw -q"
 
@@ -70,6 +71,9 @@ ${fwcmd} add 602 allow icmp from me to any out via "$mvpnWanInterface" keep-stat
 [ -z "${mvpnIkePoolIpv4:-}" ] || ${fwcmd} add 701 skipto 900 all from "$mvpnIkePoolIpv4" to any via "$mvpnWanInterface" keep-state // swan-ipsec-ipv4-traffic
 [ -z "${mvpnWireguardPoolIpv4:-}" ] || ${fwcmd} add 702 skipto 900 all from "$mvpnWireguardPoolIpv4" to any via "$mvpnWanInterface" keep-state // swan-wg-ipv4-traffic
 [ -z "${mvpnAmneziawgPoolIpv4:-}" ] || ${fwcmd} add 703 skipto 900 all from "$mvpnAmneziawgPoolIpv4" to any via "$mvpnWanInterface" keep-state // swan-awg-ipv4-traffic
+
+[ -z "${mvpnOpenvpnUdpPoolIpv4:-}" ] || ${fwcmd} add 698 skipto 900 all from "$mvpnOpenvpnUdpPoolIpv4" to any via "$mvpnWanInterface" keep-state // swan-ovpn-udp-ipv4-traffic
+[ -z "${mvpnOpenvpnTcpPoolIpv4:-}" ] || ${fwcmd} add 699 skipto 900 all from "$mvpnOpenvpnTcpPoolIpv4" to any via "$mvpnWanInterface" keep-state // swan-ovpn-tcp-ipv4-traffic
 
 # 704 and up: AmneziaWG pools that arrive from entry nodes over the mesh
 transitRule=704

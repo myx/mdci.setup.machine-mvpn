@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
 set -ex
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
 
 export APP_DIR=/usr/local/vpnmanager
 export APP_SRC="/usr/local/mdci-files/vpnmanager-app"
 
-# The application source ships inside this project and is deployed to
-# APP_SRC by the project's own deploy-sync-files line. No clone, no token:
-# this copy of the code is ours and lives in the project tree.
+# the application source ships in the project, and its deploy-sync-files line places it at APP_SRC
 test -d "$APP_SRC/vpnmanager" || { echo "ERROR: no application source at $APP_SRC" >&2 ; exit 1 ; }
 
 mkdir -p $APP_DIR
+# root runs and installs what stands here: the service writes none of it
+chown root:wheel $APP_DIR
 
 rsync -rltOoDv --delete --chmod=ug+rwX \
 --exclude '.*' \
@@ -19,11 +21,10 @@ python3.11 -m venv --clear /usr/local/vpnmanager_venv # --system-site-packages #
 source /usr/local/vpnmanager_venv/bin/activate
 /usr/local/vpnmanager_venv/bin/python3 -m pip install --upgrade pip
 pip cache purge
-pip install -r /usr/local/vpnmanager/requirements.txt
+pip install -r "$APP_SRC/requirements.txt"
 deactivate
 
-chown -R mvpn:mvpn $APP_DIR
-chmod -R g+rx $APP_DIR
-chown -R "mvpn" /usr/local/etc/vpnmanager
+chown -R root:wheel $APP_DIR
+chmod -R go+rX,go-w $APP_DIR
 
 service vpnmanager restart

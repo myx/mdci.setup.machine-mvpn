@@ -86,10 +86,10 @@ checkRow("writing an existing login replaces its secret, user and exit node",
          and aliceAccounts["alice-phone"]["user-id"] == "bob"
          and aliceAccounts["alice-phone"]["exit-node"] == "vpnother")
 
-listedRows = accountStore.list_user_slugs("alice")
-checkRow("a list for a user holds the logins they created, with the secret",
+listedRows = accountStore.list_logins("alice")
+checkRow("a list for a user holds the logins they created, with every secret masked",
          [entry["swan_id"] for entry in listedRows] == ["alice-phone", "alice-tablet"]
-         and [entry["swan_secret"] for entry in listedRows] == ["secret-new", "secret-2"])
+         and [entry["swan_secret"] for entry in listedRows] == ["********", "********"])
 checkRow("a listed login carries its user, creator, slug, exit node and keys",
          listedRows[0]["user_id"] == "bob"
          and listedRows[0]["created_by"] == "alice"
@@ -110,16 +110,16 @@ checkRow("a listed login carries its state, creation time, login times and traff
          and listedRows[0]["awg_total_sent"] == 0
          and listedRows[0]["status"] == "Unknown")
 checkRow("a list with no user holds every login and masks every secret",
-         sorted(entry["swan_id"] for entry in accountStore.list_user_slugs()) == ["alice-phone", "alice-tablet", "bob-laptop"]
-         and all(entry["swan_secret"] == "********" for entry in accountStore.list_user_slugs()))
+         sorted(entry["swan_id"] for entry in accountStore.list_logins()) == ["alice-phone", "alice-tablet", "bob-laptop"]
+         and all(entry["swan_secret"] == "********" for entry in accountStore.list_logins()))
 checkRow("a list for a user by the login's user-id holds it",
-         sorted(entry["swan_id"] for entry in accountStore.list_user_slugs("bob")) == ["alice-phone", "bob-laptop"])
+         sorted(entry["swan_id"] for entry in accountStore.list_logins("bob")) == ["alice-phone", "bob-laptop"])
 checkRow("a list for a user by the login's owner holds it",
-         [entry["swan_id"] for entry in accountStore.list_user_slugs("carol")] == ["alice-tablet"])
+         [entry["swan_id"] for entry in accountStore.list_logins("carol")] == ["alice-tablet"])
 checkRow("a list for the user a login is for holds it",
-         [entry["swan_id"] for entry in accountStore.list_user_slugs("dave")] == ["bob-laptop"])
+         [entry["swan_id"] for entry in accountStore.list_logins("dave")] == ["bob-laptop"])
 checkRow("a list for a name that is nobody is empty",
-         accountStore.list_user_slugs("nobody") == [])
+         accountStore.list_logins("nobody") == [])
 
 accountStore.delete("alice", "alice-tablet")
 checkRow("deleting a login removes it from the account file",
@@ -128,7 +128,7 @@ accountStore.write("erin", "alice", "watch", "secret-4", "vpnhost")
 checkRow("a login written after a delete takes the freed offset",
          accountStore.read("alice")["alice-watch"]["offset"] == 2)
 
-accountStore.set_last_login("alice", "phone", 1700000000)
+accountStore.set_last_ipsec_login("alice", "phone", 1700000000)
 accountStore.set_last_wg_login("alice", "phone", 1700000001)
 accountStore.set_total_wg_transfer("alice", "phone", {"rx": 11, "tx": 22})
 accountStore.set_last_awg_login("alice", "phone", 1700000002)
@@ -143,7 +143,7 @@ checkRow("a traffic total is stored as received and sent",
          and phoneAccount["wg-total-sent"] == 22
          and phoneAccount["awg-total-receive"] == 33
          and phoneAccount["awg-total-sent"] == 44)
-accountStore.set_last_login("alice", "absent", 1700000000)
+accountStore.set_last_ipsec_login("alice", "absent", 1700000000)
 checkRow("a login time for a login that is not there changes nothing",
          sorted(accountStore.read("alice").keys()) == ["alice-phone", "alice-watch"])
 
@@ -178,6 +178,112 @@ checkRow("a login written by the login's owner with the login's slug is the same
 accountStore.write("bob", "alice", "tablet", "secret-7", "")
 checkRow("a slug written again after a delete takes the lowest free offset across owners",
          accountStore.read("alice")["alice-tablet"]["offset"] == 4)
+
+
+def resultOf(action):
+    """What the action returned, or the name of what it raised."""
+    try:
+        return action()
+    except Exception as refusal:
+        return type(refusal).__name__
+
+
+def radiusHeaders(loginId):
+    with open(os.path.join(hostRig.rootPath, "raddb", "users")) as usersFile:
+        return [line.split(" ", 1)[1].strip() for line in usersFile if line.startswith(loginId + " ")]
+
+
+def ownerLogin():
+    return accountStore.read("mary-ann").get("mary-ann-phone", {})
+
+
+accountStore.write("zed", "mary-ann", "phone", "secret-8", "vpnhost")
+resultOf(lambda: accountStore.write("zed", "mary-ann", "phone", "secret-9", "vpnhost"))
+checkRow("a change to a login of a hyphen owner leaves one RADIUS entry, with the new secret",
+         radiusHeaders("mary-ann-phone") == ['Cleartext-Password := "secret-9"'])
+checkRow("a list names the whole hyphen owner and the slug after it",
+         [(entry["created_by"], entry["slug"]) for entry in accountStore.list_logins("mary-ann")] == [("mary-ann", "phone")])
+checkRow("a list for the first word of a hyphen owner holds nothing of that owner",
+         accountStore.list_logins("mary") == [])
+resultOf(lambda: accountStore.block("mary-ann", "mary-ann-phone"))
+checkRow("a hyphen owner blocks their login, in the account file and in RADIUS",
+         ownerLogin().get("blocked") is True and radiusHeaders("mary-ann-phone") == ["Auth-Type := Reject"])
+resultOf(lambda: accountStore.unblock("mary-ann", "mary-ann-phone"))
+checkRow("a hyphen owner unblocks their login", ownerLogin().get("blocked", True) is None)
+checkRow("a hyphen owner gets the wg profile of their login",
+         "[Peer]" in str(resultOf(lambda: accountStore.wg_config("mary-ann", "mary-ann-phone"))))
+checkRow("the first word of a hyphen owner has no right on their login",
+         resultOf(lambda: accountStore.wg_config("mary", "mary-ann-phone")) == "AuthFailed")
+# the cron commands split a login name at its first hyphen
+resultOf(lambda: accountStore.set_last_wg_login("mary", "ann-phone", 1700000009))
+checkRow("a login time of a hyphen owner lands in that owner's file", ownerLogin().get("last-login-wg-at") == 1700000009)
+
+
+def hostFileStamps():
+    """When each host file was last written, and how often the hook and the awg call ran."""
+    filePaths = [("raddb", "users"), ("wireguard", "wg0.conf"), ("amnezia", "awg0.conf"), ("data", "ip4-rules.txt"),
+                 ("accounts", "mary-ann.account.json")]
+    with open(os.path.join(hostRig.rootPath, "state", "hook.log")) as hookFile:
+        hookRuns = len(hookFile.readlines())
+    return [os.stat(os.path.join(hostRig.rootPath, *filePath)).st_mtime_ns for filePath in filePaths], hookRuns, len(hostRig.sudoCalls())
+
+
+accountStore.write("zed", "mary", "ann-tablet", "secret-m", "vpnhost")
+checkRow("a login whose name another owner holds is refused, for the longer owner name",
+         resultOf(lambda: accountStore.write("zed", "mary-ann", "tablet", "secret-n", "vpnhost")) == "ValueError"
+         and accountStore.read("mary-ann").get("mary-ann-tablet") is None
+         and radiusHeaders("mary-ann-tablet") == ['Cleartext-Password := "secret-m"'])
+checkRow("and for the shorter owner name",
+         resultOf(lambda: accountStore.write("zed", "mary", "ann-phone", "secret-n", "vpnhost")) == "ValueError"
+         and accountStore.read("mary").get("mary-ann-phone") is None
+         and radiusHeaders("mary-ann-phone") == ['Cleartext-Password := "secret-9"'])
+checkRow("the owner who holds the name still changes their login",
+         resultOf(lambda: accountStore.write("zed", "mary", "ann-tablet", "secret-m2", "vpnhost")) is None
+         and radiusHeaders("mary-ann-tablet") == ['Cleartext-Password := "secret-m2"'])
+accountStore.write("zed", "mary-ann", "phone", "secret-9", "vpnhost")
+
+stampsBefore = hostFileStamps()
+accountStore.write("zed", "mary-ann", "phone", "secret-9", "vpnhost")
+checkRow("a write that changes nothing writes no account file and no host file, and runs no hook",
+         hostFileStamps() == stampsBefore)
+accountStore.write("zed", "mary-ann", "phone", "secret-9", "vpnother")
+checkRow("a write that changes the exit node rebuilds the host files", hostFileStamps()[1] == stampsBefore[1] + 1)
+resultOf(lambda: accountStore.delete("zed", "mary-ann-phone"))
+checkRow("the user of a login of a hyphen owner deletes it, from the account file and from RADIUS",
+         ownerLogin() == {} and radiusHeaders("mary-ann-phone") == [])
+
+import pydantic
+from vpnmanager.schemas import known_request_schemas
+from vpnmanager.domain.credentials_storage import CredentialsStorage
+
+
+def requestAccepted(kind, slug, secret):
+    try:
+        pydantic.parse_obj_as(known_request_schemas, {"kind": kind, "user_id": "zed", "slug": slug, "secret": secret, "exit_node": ""})
+        return True
+    except ValueError:
+        return False
+
+
+for requestKind in ("swan_create", "swan_update"):
+    checkRow(requestKind + " accepts a plain slug and a secret with spaces and punctuation",
+             requestAccepted(requestKind, "Phone_2.work-a", "a,b c:=#$&!"))
+    checkRow(requestKind + " refuses a slug that is not one plain word",
+             not any(requestAccepted(requestKind, badSlug, "s") for badSlug in ("a\nPostUp = x", "phone\n", "a b", "a\"b", "", "-a", "x" * 65)))
+    checkRow(requestKind + " refuses a secret with a quote, a backslash or a control character",
+             not any(requestAccepted(requestKind, "phone", badSecret) for badSecret in ("a\"b", "a'b", "a\\b", "a\nb", "a\tb", "a\x7fb", "")))
+
+accountStore.write("zed", "carla", "comma", "a,b, c", "vpnhost")
+accountStore.write("zed", "carla", "other", "plain", "vpnhost")
+freshRadius = CredentialsStorage()
+checkRow("a password with commas is read back whole from the RADIUS users file",
+         resultOf(freshRadius.read) is None and freshRadius.users_map["carla"]["comma"].cleartext_password == "a,b, c")
+
+resultOf(lambda: accountStore.block("carla", "carla-other"))
+sudoCount = len(hostRig.sudoCalls())
+accountStore.write("zed", "carla", "other", "changed", "vpnhost")
+checkRow("a change of a blocked login does not put its awg peer back",
+         not any(" add " in sudoCall for sudoCall in hostRig.sudoCalls()[sudoCount:]))
 
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

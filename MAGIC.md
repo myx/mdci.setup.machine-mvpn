@@ -6,13 +6,18 @@ Maintainer notes. Users read `README.md`. How the packages compose: `../MAGIC.md
 
 - The host keeps what a swan server's data has: the RADIUS users file, the conf paths of both tunnels, `/usr/local/etc/vpnmanager` with `accounts/` and `data/`, and the account file fields. The host names are `vpnmanager` and `MVPN_`.
 - Byte-identical to the output of the package it came from, for the same inputs: `swanctl.conf`, the five RADIUS files with the secret filled, and `suricata.yaml` for three pools. `nginx.conf` differs in its one socket line, `/tmp/vpnmanager.uvicorn.sock`. The firewall gives ipfw the same calls: 48 of the base, and the eight of the detector.
-- What moved: the hook commands and the reload command are in `/usr/local/sbin`, where the floor places `data/os-commands`. The monit files are `monitrc-mvpn-mesh.conf` and `monitrc-mvpn-detector.conf`. A host moved from the old package keeps a `monitrc-swan.conf` and a `monitrc-suricata.conf` that name the same processes, and they are removed there by hand.
+- What moved: the hook commands and the reload command are in `/usr/local/sbin`, where the floor places `data/os-commands`. The monit file of the detector is `monitrc-mvpn-detector.conf`. A host moved from the old package keeps a `monitrc-swan.conf` and a `monitrc-suricata.conf` that name the same processes, and they are removed there by hand.
+- The mesh is brought by `setup.feature-mvpn`. A host that was given the network `swanmesh` by this package keeps its `tincd_cfg` entry and its `monitrc-mvpn-mesh.conf`, which are removed there by hand.
 
 ## The service user
 
-- The application runs as `mvpn`, a user the application fragment makes with `myx.common lib/installUser`. It gets no ssh key.
+- The application runs as `mvpn`, made once with `pw useradd`, with home `/var/empty`. A user that stands is not touched: `myx.common lib/installUser` makes root write under the user's home on every run. It gets no ssh key.
 - The package reads neither `MDCI_USER` nor `MDCI_PKEY` and defines no deploy user. Those stay the pair of the namespace deploy client.
-- `mvpn` is in `freeradius`, to write the RADIUS users file, and in `wheel`, to read the charon socket. The sudo rule of the hook is for `wheel`, as it was.
+- `mvpn` is in neither `wheel` nor `freeradius`. The charon socket loads connections whose scripts run as root, and FreeRADIUS runs commands that a users file names.
+- Root never reads, writes, chowns or executes anything inside a folder `mvpn` can write. `/usr/local/etc/vpnmanager` belongs to root; `mvpn` owns only `accounts/` and `data/` in it, and writes the other files there in place. The application and its venv belong to root.
+- `rc` is given no user: `daemon` stays root, owns the pid file and runs the application as `mvpn` with `-u`.
+- `sudo` gives `mvpn` three commands: `mvpn-hook-root` (exit rules on stdin), `mvpn-awg-peer` (one peer of `awg0`, inside its pool) and `mvpn-swan` (list and terminate, named by `MVPN_SWAN_COMMAND`).
+- A tunnel conf holding a `PreUp`, `PostUp`, `PreDown` or `PostDown` line stops the deploy and the hook. A peer of the manager has one address, inside the conf's own `Address` pool.
 - The service environment `.env` is written whole on every deploy, mode 640 with the group `mvpn`. It holds both server keys, read from the tunnel confs, and the path of the portal keys file.
 - `.env` has one reader: `config.py`, with dotenv. So each value stands in single quotes, and the fragment stops on a value that holds a quote or a backslash.
 
@@ -21,7 +26,7 @@ Maintainer notes. Users read `README.md`. How the packages compose: `../MAGIC.md
 - The machine keeps its own whole script, `data/mvpn-machine/ipfw.rules`, installed as `/usr/local/etc/ipfw.rules` and set as `firewall_script`. It does not use the standard script of `myx.common`.
 - The reason: the standard script denies `10.0.0.0/8` arriving on `wan`, and IKE clients of a `10.` pool arrive there after decryption. This is a reading of the two scripts, not a host test.
 - The script reads `/usr/local/etc/mvpn/machine.conf`, sources every `ipfw.d/ipfw-mvpn-*.sh`, and adds a NAT row only for a pool whose protocol left its settings file.
-- The firewall is loaded again by the detector fragment only, and only where no detector rule is loaded yet. A changed rule reaches a running host at its next firewall restart.
+- The firewall is loaded again by the detector fragment, where no detector rule is loaded yet, and by the restart, where OpenVPN is on and rule 509 is missing. Any other changed rule reaches a running host at its next firewall restart.
 
 ## What the application needs
 
@@ -36,8 +41,7 @@ Maintainer notes. Users read `README.md`. How the packages compose: `../MAGIC.md
 ## Found in the package it came from
 
 - Its `swanmanager-upgrade` was written from an unquoted heredoc, so `$APP_SRC` was empty in the installed command. It stopped at its own test on every run, and its rsync line named `/` as the source. Here the command is a plain file and keeps the variable.
-- It wrote the monit check of tincd on every host. Monit starts what it checks, so a server outside the mesh got tincd started. Here the check is written only where `MVPN_MESH` is `yes`.
-- The detector daemon file is the old text unchanged, and still makes its named pipe under `/tmp`.
+- Its detector daemon made its named pipe under `/tmp`, named a Slack channel of its own and passed the token on the command line of curl. Here the pipe is under `/var/run`, the daemon reports only where a token and a channel are set, and curl reads the token on its input. It detects and blocks nothing.
 - The promtail part of the detector is left out: it works only on a host with a promtail config.
 
 ## Not done
@@ -47,6 +51,26 @@ Maintainer notes. Users read `README.md`. How the packages compose: `../MAGIC.md
 
 ## Scope
 
-- Everything a whole mvpn server needs beyond the protocols of `setup.feature-mvpn`: the host floor, its own firewall script with NAT, the RADIUS server, certbot with the reload command, the vpnmanager application behind nginx, the mesh of servers, the torrent detector, and the restart.
-- It provides `standard/setup.machine-mvpn`, and rests on `standard/setup.feature-tincd` for the mesh network `swanmesh`.
+- Everything a whole mvpn server needs beyond the protocols and the mesh of `setup.feature-mvpn`: the host floor, its own firewall script with NAT, the RADIUS server, certbot with the reload command, the vpnmanager application behind nginx, the torrent detector, and the restart.
+- It provides `standard/setup.machine-mvpn` and holds no tinc step of its own.
 - The feature runs first. A fragment of the machine reads inputs the feature already refused when unset, and a check of the machine holds that for every name.
+
+## OpenVPN
+
+- `machine-mvpn.1.openvpn.txt` installs where `MVPN_OPENVPN` is `yes`. It makes the CA, the server certificate and the `tls-crypt` key on the host under `/usr/local/etc/openvpn/pki`. The CA is never made again, because issued profiles carry it.
+- Switched off on a host that served it, the fragment disables and stops both instances and removes their monit file, firewall settings and rules, and the RADIUS secret. With IPsec off too it empties the RADIUS users file. The PKI stays.
+- `data/mvpn-openvpn/server.conf` serves both instances: `server.conf` (UDP) and `openvpn_tcp.conf` (TCP, run by the port's rc script under the name `openvpn_tcp`). Each has its own pools, client folder and management socket.
+- Both instances drop to the `openvpn` user. It owns `run/` and the client folders, and its group reads the password check and the RADIUS secret.
+- A client signs in with login and secret. `auth-radius` asks the RADIUS server of the host. A login with no client file is refused (`ccd-exclusive`).
+- The manager writes one client file an account in each instance, with the address `pool + offset + 1`. Block writes `disable`; block and delete end the session through the management socket.
+- The service group reads the CA certificate and the `tls-crypt` key and writes the client folders. It gets no private key.
+- One profile serves every account. It holds the CA certificate and the shared `tls-crypt` key, and no private key or secret.
+- The manager gathers no OpenVPN online state, traffic or last login. The portal's `ovpn_` statistics stay empty.
+
+## The tunnel confs
+
+- `wg-quick` runs the `PostUp` lines of a conf as root, so `wg0.conf` and `awg0.conf` stay with root alone. `mvpn` never writes them.
+- The manager writes its peers to `/usr/local/etc/vpnmanager/wg0.peers` and `awg0.peers`. `mvpn-hook-root` runs `mvpn-tunnel-conf`, which writes the conf from its own interface lines, the checked peers and the `mvpn-mesh` blocks, then syncs the running interface.
+- A peers file holds `#<login name>` comments, `[Interface]` and `[Peer]` headers, `PublicKey` and one IPv4 `/32` `AllowedIPs`, each as it stands or disabled by `#! `. Any other line, or a link, fails the hook and leaves the conf.
+- The RADIUS users file goes the same way: the manager writes `radius.users`, and `mvpn-radius-users` checks each line and writes `raddb/users`.
+- A request takes a `user_id` of letters, digits, `._@-`, 64 at most. A stored login name outside those characters is left out of every file at the start.

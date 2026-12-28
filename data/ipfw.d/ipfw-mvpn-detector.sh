@@ -18,5 +18,12 @@ if [ -s /usr/local/etc/mvpn/detector.conf ] ; then
 		${fwcmd} add 93 tee 4700 ip from "$mvpnAmneziawgPoolIpv4" to any in recv awg0
 		${fwcmd} add 97 deny ip from "$mvpnAmneziawgPoolIpv4" to any diverted-loopback
 	fi
+	if [ -s /usr/local/etc/mvpn/openvpn.conf ] ; then
+		. /usr/local/etc/mvpn/openvpn.conf
+		${fwcmd} add 98 tee 4700 ip from "$mvpnOpenvpnUdpPoolIpv4" to any in recv "tun*"
+		${fwcmd} add 98 tee 4700 ip from "$mvpnOpenvpnTcpPoolIpv4" to any in recv "tun*"
+		${fwcmd} add 98 deny ip from "$mvpnOpenvpnUdpPoolIpv4" to any diverted-loopback
+		${fwcmd} add 98 deny ip from "$mvpnOpenvpnTcpPoolIpv4" to any diverted-loopback
+	fi
 	${fwcmd} add 99 count ip from any to any via enc0
 fi

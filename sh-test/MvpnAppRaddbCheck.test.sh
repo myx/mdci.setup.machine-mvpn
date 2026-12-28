@@ -2,10 +2,8 @@
 #
 # The RADIUS users file: the block per login, its password, its addresses and DNS
 # attributes, the Reject form of a blocked login, the unblock, the delete, the parse
-# back and the rebuild from the account files. The rows are in MvpnAppRaddbCheck.py,
-# which runs against the stand-in host MvpnAppRig.py builds. It needs a Python that
-# holds the packages of data/vpnmanager-app/requirements.txt: name it in
-# MVPN_APP_PYTHON.
+# back and the rebuild from the account files.
+# Needs MVPN_APP_PYTHON: a Python with data/vpnmanager-app/requirements.txt.
 
 set -eu
 

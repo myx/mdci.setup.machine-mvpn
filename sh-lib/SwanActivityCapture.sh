@@ -38,6 +38,9 @@ trap 'rm -rf "$WORKDIR"' EXIT
 perl -MJSON::PP -e '
   my $dir = shift @ARGV;
   my $out = shift @ARGV;
+  # the account folder is of the service and is read as the service: a link there gives nothing of root
+  my @account = getpwnam("mvpn");
+  if (@account) { $) = "$account[3] $account[3]"; $> = $account[2]; }
   opendir(my $dh, $dir) or exit 0;
   my (%wgpriv, %awgpriv, %exit);
   while (my $f = readdir($dh)) {
@@ -53,6 +56,7 @@ perl -MJSON::PP -e '
       $exit{$id}    = $a->{"exit-node"} // "unknown";
     }
   }
+  if (@account) { $> = 0; $) = "0 0"; }
   open(my $wf, ">", "$out/wg.priv.tsv")  or die $!;
   print $wf "$_\t$wgpriv{$_}\n"  for keys %wgpriv;
   close $wf;

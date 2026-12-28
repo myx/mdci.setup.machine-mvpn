@@ -10,6 +10,7 @@ Every row runs against the stand-in host buildHost() made.
 
 import asyncio
 import os
+import shlex
 import subprocess
 import sys
 
@@ -75,6 +76,54 @@ childEnv = {name: value for name, value in os.environ.items() if name != "MVPN_C
 start = subprocess.run([sys.executable, "-c", "import vpnmanager.config"], env=childEnv, capture_output=True, text=True)
 checkRow("a start with no origin setting stops and names it",
          start.returncode != 0 and "MVPN_CORS_ORIGINS" in start.stderr)
+
+def startWith(listPath, hostName):
+    """The startup of a server of this name with this mesh list, and how often it ran the hook."""
+    for fileName in (os.path.join(statePath, "hook.log"), lastGeneratedPath):
+        if os.path.exists(fileName):
+            os.remove(fileName)
+    childEnv = dict(os.environ, MVPN_SWAN_CLUSTER_CONFIG_PATH=listPath, MVPN_CORS_ORIGINS="https://portal.example.test")
+    start = subprocess.run([sys.executable, "-c", "from vpnmanager.domain.os_config_service import OsConfigService\n"
+                            f"OsConfigService._hostname = {hostName!r}\n"
+                            "import vpnmanager.api.api as apiModule\n"
+                            "for startupHandler in apiModule.app.router.on_startup: startupHandler()\n"
+                            "assert apiModule.os_config_service.get_tinc_hosts() == []"], env=childEnv, capture_output=True, text=True)
+    return start.returncode == 0 and os.path.exists(os.path.join(statePath, "hook.log"))
+
+
+checkRow("a server with no mesh list starts, names no mesh host and runs the host hook",
+         startWith(os.path.join(hostRig.rootPath, "data", "no-mesh-list.conf"), "vpnhost"))
+checkRow("a start runs the hook again though nothing changed: a reboot empties the exit tables",
+         os.path.exists(lastGeneratedPath) and (os.remove(os.path.join(statePath, "hook.log")) or True)
+         and subprocess.run([sys.executable, "-c", "import vpnmanager.api.api as apiModule\n"
+                             "for startupHandler in apiModule.app.router.on_startup: startupHandler()"],
+                            env=dict(os.environ, MVPN_CORS_ORIGINS="https://portal.example.test"), capture_output=True).returncode == 0
+         and os.path.exists(os.path.join(statePath, "hook.log")))
+for fileName in (os.path.join(statePath, "hook.log"), lastGeneratedPath):
+    if os.path.exists(fileName):
+        os.remove(fileName)
+retry = subprocess.run([sys.executable, "-c", "from vpnmanager import config\n"
+                        "from vpnmanager.domain.os_config_service import OsConfigService\n"
+                        "service, hook = OsConfigService(), config.OS_CONFIGS_HOOK_COMMAND\n"
+                        "config.OS_CONFIGS_HOOK_COMMAND = 'false'\n"
+                        "try:\n    service.generate_all_configs()\nexcept Exception:\n    pass\n"
+                        "config.OS_CONFIGS_HOOK_COMMAND = hook\n"
+                        "service.generate_all_configs()"], env=dict(os.environ, MVPN_CORS_ORIGINS="https://portal.example.test"), capture_output=True)
+checkRow("a hook that failed is run again at the next change check",
+         retry.returncode == 0 and os.path.exists(os.path.join(statePath, "hook.log")))
+wireguardList = os.path.join(hostRig.rootPath, "data", "no-tinc.conf")
+open(wireguardList, "w").write("{\"mesh\": {\"name\": \"one\"}}")
+checkRow("a server whose mesh list holds no tinc part does the same", startWith(wireguardList, "vpnhost"))
+
+# a hook that takes the change lock without waiting: it succeeds where the caller left the lock free
+lockProbe = [sys.executable, "-c", "import fcntl, os ; fcntl.flock(open(os.environ['MVPN_LOCK_FILE_PATH'], 'a'), fcntl.LOCK_EX | fcntl.LOCK_NB)"]
+vpnmanager.config.OS_CONFIGS_HOOK_COMMAND = "! " + " ".join(shlex.quote(word) for word in lockProbe) + " 2> /dev/null"
+try:
+    apiModule.rebuildHostFiles()
+    lockHeld = True
+except subprocess.CalledProcessError:
+    lockHeld = False
+checkRow("the start holds the change lock while the hook writes the tunnel confs", lockHeld)
 
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

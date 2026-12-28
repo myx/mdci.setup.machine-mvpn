@@ -3,9 +3,7 @@
 # The WireGuard and AmneziaWG confs: the peer block a login gets, its address in each
 # pool, the disabled form of a blocked peer, the enable and the delete, the two client
 # profiles, the rebuild from the account files, and the server with AmneziaWG off.
-# The rows are in MvpnAppTunnelCheck.py, which runs against the stand-in host
-# MvpnAppRig.py builds. It needs a Python that holds the packages of
-# data/vpnmanager-app/requirements.txt: name it in MVPN_APP_PYTHON.
+# Needs MVPN_APP_PYTHON: a Python with data/vpnmanager-app/requirements.txt.
 
 set -eu
 

@@ -59,7 +59,7 @@ checkRow("a written login gets a peer block in the wg conf, after the interface 
 checkRow("a written login gets a peer block in the awg conf, and the interface block stays as it was",
          awgText() == awgInterface + "\n" + phoneAwgPeer)
 checkRow("the awg peer is set on the running interface through sudo",
-         hostRig.sudoCalls() == ["awg set awg0 peer awg-public-awg-private-1 allowed-ips 10.22.0.1/32"])
+         hostRig.sudoCalls() == ["/usr/local/sbin/mvpn-awg-peer add awg-public-awg-private-1 10.22.0.1/32"])
 
 accountStore.write("bob", "alice", "tablet", "secret-2", "vpnhost")
 tabletWgPeer = "#alice-tablet\n[Peer]\nPublicKey = wg-public-wg-private-2\nAllowedIPs = 10.21.0.2/32\n"
@@ -119,30 +119,30 @@ checkRow("a blocked login has every line of its awg peer block marked disabled",
          + "#! #alice-phone\n#! [Peer]\n#! PublicKey = awg-public-awg-private-1\n#! AllowedIPs = 10.22.0.1/32\n"
          + "\n" + tabletAwgPeer)
 checkRow("a blocked login's awg peer is removed from the running interface through sudo",
-         hostRig.sudoCalls()[-1] == "awg set awg0 peer awg-public-awg-private-1 remove")
+         hostRig.sudoCalls()[-1] == "/usr/local/sbin/mvpn-awg-peer remove awg-public-awg-private-1")
 
 accountStore.block("alice", "alice-phone")
 checkRow("blocking a blocked login again leaves the confs and the sudo log as they were",
          "#! #! " not in wgText() and "#! #! " not in awgText()
-         and hostRig.sudoCalls()[-1] == "awg set awg0 peer awg-public-awg-private-1 remove")
+         and hostRig.sudoCalls()[-1] == "/usr/local/sbin/mvpn-awg-peer remove awg-public-awg-private-1")
 
 accountStore.unblock("alice", "alice-phone")
 checkRow("an unblocked login has its wg block back as it was",
          wgText() == wgInterface + "\n" + phoneWgPeer + "\n" + tabletWgPeer)
 checkRow("an unblocked login has its awg block back and is set on the running interface again",
          awgText() == awgInterface + "\n" + phoneAwgPeer + "\n" + tabletAwgPeer
-         and hostRig.sudoCalls()[-1] == "awg set awg0 peer awg-public-awg-private-1 allowed-ips 10.22.0.1/32")
+         and hostRig.sudoCalls()[-1] == "/usr/local/sbin/mvpn-awg-peer add awg-public-awg-private-1 10.22.0.1/32")
 
 accountStore.delete("alice", "alice-tablet")
 checkRow("a deleted login has its wg peer block and the blank line before it removed",
          wgText() == wgInterface + "\n" + phoneWgPeer)
 checkRow("a deleted login has its awg peer block removed and its peer taken off the running interface",
          awgText() == awgInterface + "\n" + phoneAwgPeer
-         and hostRig.sudoCalls()[-1] == "awg set awg0 peer awg-public-awg-private-2 remove")
+         and hostRig.sudoCalls()[-1] == "/usr/local/sbin/mvpn-awg-peer remove awg-public-awg-private-2")
 
 accountStore.write("bob", "alice", "tablet", "secret-3", "vpnhost")
 accountStore.block("alice", "alice-tablet")
-AccountsStorage.fill_raddb_and_wg_from_json()
+AccountsStorage.fill_stores_from_accounts()
 rebuiltTabletWg = "#! #alice-tablet\n#! [Peer]\n#! PublicKey = wg-public-wg-private-3\n#! AllowedIPs = 10.21.0.2/32\n"
 rebuiltTabletAwg = "#! #alice-tablet\n#! [Peer]\n#! PublicKey = awg-public-awg-private-3\n#! AllowedIPs = 10.22.0.2/32\n"
 def peerBlocks(confText):
@@ -165,6 +165,17 @@ checkRow("an awg profile for a login with no awg key makes one, stores it and re
          accountStore.read("alice")["alice-phone"]["awg-private"] is not None
          and "PrivateKey = " + accountStore.read("alice")["alice-phone"]["awg-private"] in awgConfig
          and "Address = 10.22.0.1/32" in awgConfig)
+
+for toolName, readerName in (("wg", "get_wg_latest_handshake"), ("wg", "get_wg_transfer"),
+                             ("awg", "get_awg_latest_handshake"), ("awg", "get_awg_transfer")):
+    hostRig.breakTool(toolName)
+    try:
+        getattr(AccountsStorage, readerName)()
+        readerRaised = False
+    except Exception:
+        readerRaised = True
+    checkRow(readerName + " reports an error when " + toolName + " fails", readerRaised)
+    hostRig.breakTool(toolName, False)
 
 os.environ["MVPN_AWG_ENABLED"] = "false"
 import vpnmanager.config
@@ -197,6 +208,21 @@ except Exception as refusal:
     refusedReason = str(refusal)
 checkRow("with AmneziaWG off an awg profile request is refused with the server message",
          refusedReason == "AWG not enabled on this server")
+
+# the block mvpn-mesh keeps in the wg conf, after the peers the manager wrote
+MESH_BLOCK = ("# mvpn-mesh one begin\n[Peer]\nPublicKey = mesh-key-1\nAllowedIPs = 10.255.0.21/32, fc10:ffff::21/128\n"
+              "[Peer]\nPublicKey = mesh-key-2\nAllowedIPs = 10.255.0.22/32, fc10:ffff::22/128\n# mvpn-mesh one end\n")
+meshConfPath = os.path.join(hostRig.rootPath, "wireguard", "wg0.conf")
+offStore.write("bob", "meshy", "before", "s", "vpnhost")
+open(meshConfPath, "a").write(MESH_BLOCK)
+for stepName, meshStep in (("a new login", lambda: offStore.write("bob", "meshy", "after", "s", "vpnhost")),
+                           ("a block", lambda: offStore.block("meshy", "meshy-before")),
+                           ("an unblock", lambda: offStore.unblock("meshy", "meshy-before")),
+                           ("a delete of the peer before the block", lambda: offStore.delete("meshy", "meshy-before")),
+                           ("a delete of the peer after the block", lambda: offStore.delete("meshy", "meshy-after")),
+                           ("a start rebuild", disabledStorage.AccountsStorage.fill_stores_from_accounts)):
+    meshStep()
+    checkRow(stepName + " keeps the mesh block of the wg conf whole", "\n" + MESH_BLOCK in open(meshConfPath).read())
 
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

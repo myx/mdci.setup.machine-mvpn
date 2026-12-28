@@ -15,8 +15,7 @@ import sys
 import tempfile
 import types
 
-# The ES256 portal key of a rigged instance: its JWK stands in the instance JWKS file, and the check signs with its private half.
-# Private key seed: 0101...01 (32 bytes), for the key pair of the stand-in portal alone.
+# the ES256 key pair of the stand-in portal alone: its JWK is in the instance JWKS file, and the check signs with the private half
 INSTANCE_KID = "rig-portal-key"
 INSTANCE_PRIVATE_HEX = "01" * 32
 INSTANCE_JWK = {
@@ -61,7 +60,8 @@ pubkey)
 	echo "$toolName-public-$privateKey"
 	;;
 show)
-	[ -f "$MVPN_RIG_STATE/$toolName-$3" ] && cat "$MVPN_RIG_STATE/$toolName-$3"
+	[ ! -f "$MVPN_RIG_STATE/$toolName-broken" ] || { echo "$toolName: cannot read the interface" >&2 ; exit 1 ; }
+	[ ! -f "$MVPN_RIG_STATE/$toolName-$3" ] || cat "$MVPN_RIG_STATE/$toolName-$3"
 	;;
 *)
 	exit 2
@@ -94,6 +94,14 @@ class Rig:
         with open(os.path.join(self.rootPath, "state", f"{toolName}-{tableName}"), "w") as tableFile:
             tableFile.write(rowsText)
 
+    def breakTool(self, toolName, isBroken=True):
+        """Makes every `wg show` or `awg show` fail, or work again."""
+        brokenPath = os.path.join(self.rootPath, "state", f"{toolName}-broken")
+        if isBroken:
+            open(brokenPath, "w").close()
+        else:
+            os.remove(brokenPath)
+
     def sudoCalls(self):
         """The arguments of every sudo call the application made, one line each."""
         sudoPath = os.path.join(self.rootPath, "state", "sudo.log")
@@ -119,8 +127,8 @@ class Rig:
         self.saCallCount = 0
 
 
-def buildHost():
-    """Returns the rig of a fresh stand-in host, with the application settings in the environment."""
+def buildHost(switches=None):
+    """Returns the rig of a fresh stand-in host, with the application settings in the environment, `switches` over them."""
     rootPath = tempfile.mkdtemp(prefix="MvpnAppRig-")
     atexit.register(shutil.rmtree, rootPath, ignore_errors=True)
     for folderName in ("accounts", "wireguard", "amnezia", "raddb", "data", "bin", "state"):
@@ -135,6 +143,28 @@ def buildHost():
         json.dump(CLUSTER_CONF, clusterFile)
     with open(os.path.join(rootPath, "data", "jwks.json"), "w") as jwksFile:
         json.dump({"keys": [INSTANCE_JWK]}, jwksFile)
+    # OpenVPN settings and material stand on every rigged host: a check turns the backend on by its switch
+    for folderName in ("openvpn", "openvpn/ccd-udp", "openvpn/ccd-tcp"):
+        os.mkdir(os.path.join(rootPath, folderName))
+    with open(os.path.join(rootPath, "openvpn", "ca.crt"), "w") as caFile:
+        caFile.write("-----BEGIN CERTIFICATE-----\nstand-in\n-----END CERTIFICATE-----\n")
+    with open(os.path.join(rootPath, "openvpn", "tls-crypt.key"), "w") as keyFile:
+        keyFile.write("-----BEGIN OpenVPN Static key V1-----\nstand-in\n-----END OpenVPN Static key V1-----\n")
+    os.environ.update({
+        "MVPN_OPENVPN_SERVER_HOST": "vpn.example.test",
+        "MVPN_OPENVPN_UDP_PORT": "1194",
+        "MVPN_OPENVPN_TCP_PORT": "8443",
+        "MVPN_OPENVPN_CA_PATH": os.path.join(rootPath, "openvpn", "ca.crt"),
+        "MVPN_OPENVPN_TLS_CRYPT_PATH": os.path.join(rootPath, "openvpn", "tls-crypt.key"),
+        "MVPN_OPENVPN_UDP_CCD_PATH": os.path.join(rootPath, "openvpn", "ccd-udp"),
+        "MVPN_OPENVPN_TCP_CCD_PATH": os.path.join(rootPath, "openvpn", "ccd-tcp"),
+        "MVPN_OPENVPN_UDP_MANAGEMENT_PATH": os.path.join(rootPath, "openvpn", "u.sock"),
+        "MVPN_OPENVPN_TCP_MANAGEMENT_PATH": os.path.join(rootPath, "openvpn", "t.sock"),
+        "MVPN_OPENVPN_UDP_VPN_POOL_IPV4": "10.23.0.0/16",
+        "MVPN_OPENVPN_UDP_VPN_POOL_IPV6": "fd00:23::/80",
+        "MVPN_OPENVPN_TCP_VPN_POOL_IPV4": "10.24.0.0/16",
+        "MVPN_OPENVPN_TCP_VPN_POOL_IPV6": "fd00:24::/80",
+    })
     for standInName, standInText in (("wg", TOOL_STANDIN), ("awg", TOOL_STANDIN), ("sudo", SUDO_STANDIN), ("mvpn-hook", HOOK_STANDIN)):
         standInPath = os.path.join(rootPath, "bin", standInName)
         with open(standInPath, "w") as standInFile:
@@ -179,6 +209,7 @@ def buildHost():
         "MVPN_AWG_H3": "88",
         "MVPN_AWG_H4": "99",
     })
+    os.environ.update(switches or {})
     hostRig = Rig(rootPath)
 
     class Session:

@@ -33,7 +33,15 @@ os.environ.update({"MVPN_ACCOUNTS_STORAGE_PATH": "/nonexistent-accounts", "MVPN_
                    "MVPN_AWG_VPN_POOL_IPV4": "10.22.0.0/16", "MVPN_AWG_VPN_POOL_IPV6": "fd00:22::/80",
                    "MVPN_AWG_JC": "11", "MVPN_AWG_JMIN": "22", "MVPN_AWG_JMAX": "33", "MVPN_AWG_S1": "44",
                    "MVPN_AWG_S2": "55", "MVPN_AWG_H1": "66", "MVPN_AWG_H2": "77", "MVPN_AWG_H3": "88",
-                   "MVPN_AWG_H4": "99"})
+                   "MVPN_AWG_H4": "99",
+                   "MVPN_OPENVPN_SERVER_HOST": "vpn.example.test", "MVPN_OPENVPN_UDP_PORT": "1194",
+                   "MVPN_OPENVPN_TCP_PORT": "8443", "MVPN_OPENVPN_CA_PATH": "/nonexistent-ca.crt",
+                   "MVPN_OPENVPN_TLS_CRYPT_PATH": "/nonexistent-tc.key",
+                   "MVPN_OPENVPN_UDP_CCD_PATH": "/nonexistent-ccd-udp", "MVPN_OPENVPN_TCP_CCD_PATH": "/nonexistent-ccd-tcp",
+                   "MVPN_OPENVPN_UDP_MANAGEMENT_PATH": "/nonexistent-udp.sock",
+                   "MVPN_OPENVPN_TCP_MANAGEMENT_PATH": "/nonexistent-tcp.sock",
+                   "MVPN_OPENVPN_UDP_VPN_POOL_IPV4": "10.23.0.0/16", "MVPN_OPENVPN_UDP_VPN_POOL_IPV6": "fd00:23::/80",
+                   "MVPN_OPENVPN_TCP_VPN_POOL_IPV4": "10.24.0.0/16", "MVPN_OPENVPN_TCP_VPN_POOL_IPV6": "fd00:24::/80"})
 
 
 def checkRow(rowTitle, rowHolds):

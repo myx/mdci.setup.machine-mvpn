@@ -3,12 +3,14 @@ from logging import getLogger
 from typing import List, Union
 
 import vpnmanager.config
+from vpnmanager.domain import openvpn_service
 from vpnmanager.domain.accounts_storage import AccountsStorage
-from vpnmanager.domain.authoriztion_provider import AuthFailed
+from vpnmanager.domain.authorization_provider import AuthFailed
+from vpnmanager.domain.swan_command import SwanCommandSession
 from vpnmanager.schemas import SwanList, SwanDrop, SwanUpdate, SwanCreate
 from vpnmanager.schemas.auth import AuthPayload
 from vpnmanager.schemas.swan import SwanStateResponse, SwanListAll, SwanBlockLogout, SwanUnBlock, SwanUnsetObserver, SwanSetObserver, SwanWgConfigResponse, \
-    SwanWgConfig, SwanAwgConfig, SwanAwgConfigResponse
+    SwanWgConfig, SwanAwgConfig, SwanAwgConfigResponse, SwanOvpnConfig, SwanOvpnConfigResponse
 
 storage = AccountsStorage()
 
@@ -24,8 +26,11 @@ local_state = {'session': None}
 
 def get_sas():
     if local_state['session'] is None:
-        import vici
-        local_state['session'] = vici.Session()
+        if vpnmanager.config.SWAN_COMMAND:
+            local_state['session'] = SwanCommandSession()
+        else:
+            import vici
+            local_state['session'] = vici.Session()
     return local_state['session'].list_sas()
 
 
@@ -61,19 +66,22 @@ def extend_with_stats(slugs):
             pass
 
         if vpnmanager.config.WG_ENABLED:
-            mapping = {s['wg_public']: s for s in slugs if s.get('wg_public')}
-            transfers = storage.get_wg_transfer()
-            handshakes = storage.get_wg_latest_handshake()
-            statuses = storage.get_wg_status()
-            for public in mapping.keys():
-                target = mapping.get(public)
-                if not target:
-                    continue
-                target['wg_is_online'] = True if statuses.get(public) == 'online' else False
-                if target['wg_is_online']:
-                    target['wg_last_login_at'] = handshakes[public]
-                    target['wg_bytes_in'] = abs(transfers[public]['rx'] - target.get('wg_total_receive', 0))
-                    target['wg_bytes_out'] = abs(transfers[public]['tx'] - target.get('wg_total_sent', 0))
+            try:
+                mapping = {s['wg_public']: s for s in slugs if s.get('wg_public')}
+                transfers = storage.get_wg_transfer()
+                handshakes = storage.get_wg_latest_handshake()
+                statuses = storage.get_wg_status()
+                for public in mapping.keys():
+                    target = mapping.get(public)
+                    if not target:
+                        continue
+                    target['wg_is_online'] = True if statuses.get(public) == 'online' else False
+                    if target['wg_is_online']:
+                        target['wg_last_login_at'] = handshakes[public]
+                        target['wg_bytes_in'] = abs(transfers[public]['rx'] - target.get('wg_total_receive', 0))
+                        target['wg_bytes_out'] = abs(transfers[public]['tx'] - target.get('wg_total_sent', 0))
+            except Exception as e:
+                logger.critical('Error extending with wg state', exc_info=e)
 
         # AmneziaWG
         if vpnmanager.config.AWG_ENABLED:
@@ -98,6 +106,8 @@ def extend_with_stats(slugs):
 
 
 def _handle_logout(swan_id):
+    if vpnmanager.config.OVPN_ENABLED:
+        openvpn_service.disconnect(swan_id)
     if not vpnmanager.config.IPSEC_ENABLED:
         return
     try:
@@ -120,8 +130,8 @@ def _handle_logout(swan_id):
 
 async def handle_swan_operations(
         current_user: AuthPayload, operation: str,
-        details: Union[SwanList, SwanDrop, SwanCreate, SwanUpdate, SwanUnBlock, SwanBlockLogout, SwanListAll, SwanUnsetObserver, SwanSetObserver, SwanWgConfig, SwanAwgConfig]
-) -> Union[SwanStateResponse, SwanWgConfigResponse, SwanAwgConfigResponse]:
+        details: Union[SwanList, SwanDrop, SwanCreate, SwanUpdate, SwanUnBlock, SwanBlockLogout, SwanListAll, SwanUnsetObserver, SwanSetObserver, SwanWgConfig, SwanAwgConfig, SwanOvpnConfig]
+) -> Union[SwanStateResponse, SwanWgConfigResponse, SwanAwgConfigResponse, SwanOvpnConfigResponse]:
 
     if operation == 'swan_wg_config':
         config = _handle_wg_config(current_user.username, details.id)
@@ -129,21 +139,28 @@ async def handle_swan_operations(
     elif operation == 'swan_awg_config':
         config = _handle_awg_config(current_user.username, details.id)
         return SwanAwgConfigResponse(username=current_user.username, config=config)
+    elif operation == 'swan_ovpn_config':
+        config = storage.ovpn_config(current_user.username, details.id)
+        return SwanOvpnConfigResponse(username=current_user.username, config=config)
     elif operation == "swan_block_logout":
-        _handle_block(current_user.username, details.id, current_user.is_admin)
-        _handle_logout(details.id)
+        # the right to the login is read first: after it, a hook that fails still ends the session
+        storage.read_accounts_and_check_access(current_user.username, details.id, current_user.is_admin)
+        try:
+            _handle_block(current_user.username, details.id, current_user.is_admin)
+        finally:
+            _handle_logout(details.id)
     elif operation == "swan_delete":
-        _handle_delete(current_user.username, details.id, current_user.is_admin)
-        _handle_logout(details.id)
+        storage.read_accounts_and_check_access(current_user.username, details.id, current_user.is_admin)
+        try:
+            _handle_delete(current_user.username, details.id, current_user.is_admin)
+        finally:
+            _handle_logout(details.id)
     elif operation == "swan_unblock":
         _handle_unblock(current_user.username, details.id, current_user.is_admin)
-    elif operation == 'swan_set_observer':
-        if current_user.is_admin is True:
-            current_user.state = 'observer'
-        else:
+    elif operation in ('swan_set_observer', 'swan_unset_observer'):
+        if current_user.is_admin is not True:
             raise AuthFailed()
-    elif operation == 'swan_unset_observer':
-        current_user.state = None
+        current_user.state = 'observer' if operation == 'swan_set_observer' else None
 
     if current_user.role == 'manager':
         if operation == "swan_create":
@@ -165,11 +182,11 @@ async def handle_swan_operations(
 
 
 def _handle_list(username) -> List[str]:
-    return storage.list_user_slugs(username)
+    return storage.list_logins(username)
 
 
 def _handle_list_all():
-    return storage.list_user_slugs()
+    return storage.list_logins()
 
 
 def _handle_write(user_id: str, created_by: str, slug: str, secret: str, exit_node: str):

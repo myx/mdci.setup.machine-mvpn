@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 #
-# The certbot fragment asks for one certificate over the three names of the
-# server and stops loudly with no name or no mail address. The host command
-# mvpn-reload puts the chain certbot holds where strongSwan reads it and writes
-# the certificate names into every certs line of swanctl.conf. Both run with
-# /usr/local/etc moved into the check folder and the host commands as stubs.
-# The stub folder stands before the PATH of the caller: a command of the
-# fragment or of mvpn-reload that no stub names runs as the host has it.
+# The certbot fragment and the host command mvpn-reload, run with /usr/local/etc
+# moved into the check folder and the host commands as stubs.
+# The stub folder stands before the PATH of the caller: a command that no stub
+# names runs as the host has it.
 
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
 set -eu
 
 machineRoot="$( cd "$( dirname "$0" )/.." && pwd )"
@@ -20,6 +18,7 @@ for stubName in certbot service swanctl ; do
 	printf '%s\n' '#!/bin/sh' "echo \"$stubName \$*\" >> \"$checkRoot/calls.log\"" > "$checkRoot/bin/$stubName"
 done
 sed -e "s|/usr/local/etc/|$checkRoot/etc/|g" "$machineRoot/data/os-commands/mvpn-reload" > "$checkRoot/bin/mvpn-reload"
+cp "$machineRoot/data/os-commands/mvpn-reload.awk" "$checkRoot/bin/"
 chmod +x "$checkRoot/bin"/*
 failCount=0
 
@@ -55,7 +54,7 @@ printf '%s\n' 'key' > "$checkRoot/etc/letsencrypt/live/vpn.example.test/privkey.
 printf '%s\n' '-----BEGIN CERTIFICATE-----' 'leaf' '-----END CERTIFICATE-----' '-----BEGIN CERTIFICATE-----' 'issuer' '-----END CERTIFICATE-----' > "$checkRoot/etc/letsencrypt/live/vpn.example.test/fullchain.pem"
 printf '%s\n' 'stale' > "$checkRoot/etc/swanctl/x509/cert-99"
 : > "$checkRoot/calls.log"
-check "mvpn-reload on a host with no swanctl.conf reloads nginx only" 'runReload && [ "$( cat "$checkRoot/calls.log" )" = "service nginx status
+check "mvpn-reload on a host with no swanctl.conf reloads nginx only" 'runReload && [ "$( < "$checkRoot/calls.log" )" = "service nginx status
 service nginx reload" ] && [ -f "$checkRoot/etc/swanctl/x509/cert-99" ]'
 
 sed -e "s|@MVPN_NAME@|vpn.example.test|g" -e "s|@MVPN_IPV4@|192.0.2.1|g" -e "s|@MVPN_IPV6@|2001:db8::1|g" "$machineRoot/../setup.feature-mvpn/data/mvpn-swanctl/swanctl.head.conf" "$machineRoot/../setup.feature-mvpn/data/mvpn-swanctl/swanctl.ikev2.conf" "$machineRoot/../setup.feature-mvpn/data/mvpn-swanctl/swanctl.ikev1.conf" "$machineRoot/../setup.feature-mvpn/data/mvpn-swanctl/swanctl.tail.conf" > "$checkRoot/etc/swanctl/swanctl.conf"
@@ -73,7 +72,7 @@ done
 printf '%s\n' 'old-ca' > "$checkRoot/etc/swanctl/x509ca/chain.pem"
 check "the certbot fragment with both installs" 'runCertbot MVPN_NAME=vpn.example.test MVPN_ACME_EMAIL=acme@example.test'
 check "it asks for one certificate over the three names" 'grep -q -x "certbot certonly --standalone --preferred-challenges http --agree-tos --key-type rsa -m acme@example.test --expand -d vpn.example.test -d ip4.vpn.example.test -d ip6.vpn.example.test -n" "$checkRoot/calls.log"'
-check "the daily renewal and its reload hook are in place and runnable" '[ "$( cat "$checkRoot/etc/periodic/daily/certbot" )" = "#!/bin/sh
+check "the daily renewal and its reload hook are in place and runnable" '[ "$( < "$checkRoot/etc/periodic/daily/certbot" )" = "#!/bin/sh
 certbot renew" ] && [ -x "$checkRoot/etc/periodic/daily/certbot" ] && [ "$( sed -n 2p "$checkRoot/etc/letsencrypt/renewal-hooks/post/reload" )" = "$checkRoot/bin/mvpn-reload" ] && [ -x "$checkRoot/etc/letsencrypt/renewal-hooks/post/reload" ]'
 check "the CA folder of strongSwan is emptied and the reload ran" '[ -z "$( ls -A "$checkRoot/etc/swanctl/x509ca" )" ] && grep -q -x "service strongswan reload" "$checkRoot/calls.log"'
 

@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 #
-# The RADIUS fragment places the server files of the package as they are, fills
-# the secret into clients.conf, closes that file to others, and stops loudly
-# with no secret. It runs the way the deploy runs it, with /usr/local/etc moved
-# into the check folder and the host commands replaced by stubs that log.
-# The stub folder stands before the PATH of the caller: a command of the
-# fragment that no stub names runs as the host has it.
+# The RADIUS fragment, run the way the deploy runs it, with /usr/local/etc moved
+# into the check folder and host commands as stubs.
+# The stub folder stands before the PATH of the caller: a command that no stub
+# names runs as the host has it.
 
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
 set -eu
 
 machineRoot="$( cd "$( dirname "$0" )/.." && pwd )"

@@ -1,16 +1,19 @@
 import json
 import os
+import subprocess
 import time
 from datetime import datetime, timedelta
 from os import scandir
 from os.path import getmtime
 
 import vpnmanager.config
-from vpnmanager.domain.authoriztion_provider import AuthFailed
+from vpnmanager.domain import openvpn_service
+from vpnmanager.domain.authorization_provider import AuthFailed
 from vpnmanager.domain.credentials_storage import CredentialsStorage
 from vpnmanager.domain.os_config_service import OsConfigService
 from vpnmanager.domain.wireguard_commands import generate_privatekey, get_publickey
 from vpnmanager.domain.wireguard_service import WGService
+from vpnmanager.schemas.swan import LOGIN_NAME_PATTERN
 from vpnmanager.domain.awg_commands import generate_privatekey as awg_generate_privatekey, get_publickey as awg_get_publickey
 from vpnmanager.domain.awg_service import AWGService
 from vpnmanager.util.atomic import AtomicOpen
@@ -38,26 +41,34 @@ class AccountsStorage:
         except FileNotFoundError:
             return {}
 
-    def read_accounts_and_check_access(self, username, swan_id, is_admin=False) -> dict:
-        account_id = swan_id.split('-', maxsplit=1)[0]
-        with AtomicOpen(self.account_filepath(account_id), 'r') as file:
-            user_accounts = json.load(file)
+    def read_owner(self, login_id):
+        """The owner and the account file holding this login: an owner name may hold a hyphen."""
+        name_parts = login_id.split('-')
+        for part_count in range(1, len(name_parts)):
+            owner_name = '-'.join(name_parts[:part_count])
+            owner_accounts = self.read(owner_name)
+            if login_id in owner_accounts:
+                return owner_name, owner_accounts
+        raise KeyError(login_id)
+
+    def read_accounts_and_check_access(self, username, swan_id, is_admin=False) -> tuple:
+        account_id, user_accounts = self.read_owner(swan_id)
         account = user_accounts[swan_id]
         if is_admin or username in [account_id, account.get('user-id'), account.get('created-by')]:
-            return user_accounts
+            return account_id, user_accounts
         raise AuthFailed
 
-    def list_user_slugs(self, username=None):
+    def list_logins(self, username=None):
         if getmtime(self.dir_path) > self._folder_last_read:
             self._folder_last_read = getmtime(self.dir_path)
             self.all_user_logins = [x for x in self.all_logins()]
         return [{
-            'user_id': x.get('user-id', x['id'].split('-', maxsplit=1)[0]),
-            'created_by': x.get('created-by', x['id'].split('-', maxsplit=1)[0]),
-            'slug': x['id'].split('-', maxsplit=1)[1],
+            'user_id': x.get('user-id', x['created-by']),
+            'created_by': x['created-by'],
+            'slug': x['id'][len(x['created-by']) + 1:],
             'swan_id': x['id'],
             "exit_node": x.get('exit-node'),
-            'swan_secret': x['ike-password'] if username else '*' * 8,
+            'swan_secret': '*' * 8,
             'wg_public': get_publickey(x['wg-private']) if vpnmanager.config.WG_ENABLED and x.get('wg-private') else None,
             'awg_public': awg_get_publickey(x['awg-private']) if vpnmanager.config.AWG_ENABLED and x.get('awg-private') else None,
             'blocked': x['blocked'],
@@ -71,7 +82,7 @@ class AccountsStorage:
             "awg_total_receive": x.get('awg-total-receive', 0),
             "awg_total_sent": x.get('awg-total-sent', 0),
             'status': 'Unknown'
-        } for x in self.all_user_logins if not username or x.get('user-id') == username or x['id'].split('-', maxsplit=1)[0] == username]
+        } for x in self.all_user_logins if not username or username in (x.get('user-id'), x['created-by'])]
 
     def all_logins(self):
         for file in scandir(self.dir_path):
@@ -79,6 +90,8 @@ class AccountsStorage:
                 with AtomicOpen(file.path, 'r') as account_file:
                     account = json.load(account_file)
                 for login in account.values():
+                    if not login.get('created-by'):
+                        login['created-by'] = file.name[:-len('.account.json')]
                     yield login
 
     def write(self, user_id, created_by, slug, secret, exit_node):
@@ -87,6 +100,13 @@ class AccountsStorage:
             key = f'{created_by}-{slug}'
 
             if key not in current_user_logins:
+                # "mary" + "ann-phone" and "mary-ann" + "phone" are one name: the owner who has it keeps it
+                try:
+                    self.read_owner(key)
+                except KeyError:
+                    pass
+                else:
+                    raise ValueError(f"Login name {key} is taken")
                 current_user_logins[key] = {
                     "id": key,
                     "user-id": user_id,
@@ -108,10 +128,17 @@ class AccountsStorage:
                     "blocked": None,
                     "blocked-at": None
                 }
+                if vpnmanager.config.OVPN_ENABLED:
+                    openvpn_service.check_login(key, current_user_logins[key]['offset'])
             else:
                 curr_created_by = current_user_logins[key].get('created-by')
                 if curr_created_by and created_by != curr_created_by:
                     raise AuthFailed
+                stored = current_user_logins[key]
+                if (stored.get('ike-password'), stored.get('user-id'), curr_created_by, stored.get('exit-node')) == (secret, user_id, created_by, exit_node):
+                    # does nothing where the last hook run succeeded, and runs it again where it failed
+                    os_config_service.generate_all_configs()
+                    return
 
             current_user_logins[key]['ike-password'] = secret
             current_user_logins[key]['user-id'] = user_id
@@ -122,9 +149,12 @@ class AccountsStorage:
 
             offset = current_user_logins[key]['offset']
 
-            if vpnmanager.config.IPSEC_ENABLED:
-                raddb_storage.write(created_by, slug, secret, offset)
-            if vpnmanager.config.WG_ENABLED:
+            if vpnmanager.config.IPSEC_ENABLED or vpnmanager.config.OVPN_ENABLED:
+                # split at the first hyphen, as the users file is read back
+                raddb_storage.write(*key.split('-', maxsplit=1), secret, offset)
+            if vpnmanager.config.OVPN_ENABLED:
+                openvpn_service.set_client(key, offset, current_user_logins[key]['blocked'])
+            if vpnmanager.config.WG_ENABLED and current_user_logins[key].get('wg-private'):
                 wg_service.create_peer(key, current_user_logins[key]['wg-private'], offset)
             if vpnmanager.config.AWG_ENABLED and current_user_logins[key].get('awg-private'):
                 awg_service.create_peer(key, current_user_logins[key]['awg-private'], offset)
@@ -138,14 +168,15 @@ class AccountsStorage:
 
     def delete(self, username, swan_id, is_admin=False):
         with accountChangeLock():
-            account_id = swan_id.split('-', maxsplit=1)[0]
-            accounts = self.read_accounts_and_check_access(username, swan_id, is_admin)
+            account_id, accounts = self.read_accounts_and_check_access(username, swan_id, is_admin)
             private = accounts[swan_id]['wg-private']
             awg_private = accounts[swan_id].get('awg-private')
             del accounts[swan_id]
             self.write_to_file(account_id, accounts)
-            if vpnmanager.config.IPSEC_ENABLED:
-                raddb_storage.delete(account_id, swan_id.split('-', maxsplit=1)[1])
+            if vpnmanager.config.IPSEC_ENABLED or vpnmanager.config.OVPN_ENABLED:
+                raddb_storage.delete(*swan_id.split('-', maxsplit=1))
+            if vpnmanager.config.OVPN_ENABLED:
+                openvpn_service.delete_client(swan_id)
             if vpnmanager.config.WG_ENABLED and private:
                 wg_service.delete_peer(private)
             if vpnmanager.config.AWG_ENABLED and awg_private:
@@ -154,12 +185,13 @@ class AccountsStorage:
 
     def block(self, username, swan_id, is_admin=False):
         with accountChangeLock():
-            account_id = swan_id.split('-', maxsplit=1)[0]
-            accounts = self.read_accounts_and_check_access(username, swan_id, is_admin)
+            account_id, accounts = self.read_accounts_and_check_access(username, swan_id, is_admin)
             accounts[swan_id]['blocked'] = True
             self.write_to_file(account_id, accounts)
-            if vpnmanager.config.IPSEC_ENABLED:
-                raddb_storage.block(account_id, swan_id.split('-', maxsplit=1)[1])
+            if vpnmanager.config.IPSEC_ENABLED or vpnmanager.config.OVPN_ENABLED:
+                raddb_storage.block(*swan_id.split('-', maxsplit=1))
+            if vpnmanager.config.OVPN_ENABLED:
+                openvpn_service.set_client(swan_id, accounts[swan_id]['offset'], True)
             if vpnmanager.config.WG_ENABLED and accounts[swan_id].get('wg-private'):
                 wg_service.block_peer(accounts[swan_id]['wg-private'])
             if vpnmanager.config.AWG_ENABLED and accounts[swan_id].get('awg-private'):
@@ -168,67 +200,67 @@ class AccountsStorage:
 
     def unblock(self, username, swan_id, is_admin=False):
         with accountChangeLock():
-            account_id = swan_id.split('-', maxsplit=1)[0]
-            accounts = self.read_accounts_and_check_access(username, swan_id, is_admin)
+            account_id, accounts = self.read_accounts_and_check_access(username, swan_id, is_admin)
             accounts[swan_id]['blocked'] = None
             self.write_to_file(account_id, accounts)
-            if vpnmanager.config.IPSEC_ENABLED:
-                raddb_storage.unblock(account_id, swan_id.split('-', maxsplit=1)[1])
+            if vpnmanager.config.IPSEC_ENABLED or vpnmanager.config.OVPN_ENABLED:
+                raddb_storage.unblock(*swan_id.split('-', maxsplit=1))
+            if vpnmanager.config.OVPN_ENABLED:
+                openvpn_service.set_client(swan_id, accounts[swan_id]['offset'], None)
             if vpnmanager.config.WG_ENABLED and accounts[swan_id].get('wg-private'):
                 wg_service.unblock_peer(accounts[swan_id]['wg-private'])
             if vpnmanager.config.AWG_ENABLED and accounts[swan_id].get('awg-private'):
                 awg_service.unblock_peer(accounts[swan_id]['awg-private'])
             os_config_service.generate_all_configs()
 
-    def set_last_login(self, username, slug, param):
-        user = self.read(username)
-        account = f'{username}-{slug}'
-        if account in user:
-            user[account]['last-login-swan-at'] = int(param or 0)
-            self.write_to_file(username, user)
+    def record_login(self, login_id, fields: dict):
+        """Writes what a cron command measured on one login, under the change lock. A login that is gone is left alone."""
+        with accountChangeLock():
+            try:
+                owner_name, owner_accounts = self.read_owner(login_id)
+            except KeyError:
+                return
+            owner_accounts[login_id].update(fields)
+            self.write_to_file(owner_name, owner_accounts)
+
+    def set_last_ipsec_login(self, username, slug, param):
+        self.record_login(f'{username}-{slug}', {'last-login-swan-at': int(param or 0)})
 
     def set_last_wg_login(self, username, slug, param):
-        user = self.read(username)
-        user[f'{username}-{slug}']['last-login-wg-at'] = int(param or 0)
-        self.write_to_file(username, user)
+        self.record_login(f'{username}-{slug}', {'last-login-wg-at': int(param or 0)})
 
     def set_total_wg_transfer(self, username, slug, transfer: dict):
-        user = self.read(username)
-        user_key = f'{username}-{slug}'
-        user[user_key]['wg-total-receive'] = transfer['rx']
-        user[user_key]['wg-total-sent'] = transfer['tx']
-        self.write_to_file(username, user)
+        self.record_login(f'{username}-{slug}', {'wg-total-receive': transfer['rx'], 'wg-total-sent': transfer['tx']})
 
     def set_last_awg_login(self, username, slug, param):
-        user = self.read(username)
-        user[f'{username}-{slug}']['last-login-awg-at'] = int(param or 0)
-        self.write_to_file(username, user)
+        self.record_login(f'{username}-{slug}', {'last-login-awg-at': int(param or 0)})
 
     def set_total_awg_transfer(self, username, slug, transfer: dict):
-        user = self.read(username)
-        user_key = f'{username}-{slug}'
-        user[user_key]['awg-total-receive'] = transfer['rx']
-        user[user_key]['awg-total-sent'] = transfer['tx']
-        self.write_to_file(username, user)
+        self.record_login(f'{username}-{slug}', {'awg-total-receive': transfer['rx'], 'awg-total-sent': transfer['tx']})
 
     def wg_config(self, username, swan_id):
         if not vpnmanager.config.WG_ENABLED:
             raise ValueError("WG not enabled on this server")
-        accounts = self.read_accounts_and_check_access(username, swan_id)
+        _, accounts = self.read_accounts_and_check_access(username, swan_id)
         return wg_service.get_user_config(accounts[swan_id]['wg-private'])
 
     def awg_config(self, username, swan_id):
         if not vpnmanager.config.AWG_ENABLED:
             raise ValueError("AWG not enabled on this server")
         with accountChangeLock():
-            account_id = swan_id.split('-', maxsplit=1)[0]
-            accounts = self.read_accounts_and_check_access(username, swan_id)
+            account_id, accounts = self.read_accounts_and_check_access(username, swan_id)
             account = accounts[swan_id]
             if not account.get('awg-private'):
                 account['awg-private'] = awg_generate_privatekey()
                 self.write_to_file(account_id, accounts)
             awg_service.create_peer(swan_id, account['awg-private'], account['offset'])
             return awg_service.get_user_config(account['awg-private'])
+
+    def ovpn_config(self, username, swan_id):
+        if not vpnmanager.config.OVPN_ENABLED:
+            raise ValueError("OpenVPN not enabled on this server")
+        self.read_accounts_and_check_access(username, swan_id)
+        return openvpn_service.client_profile()
 
     def get_ip_offset(self):
         offsets = {int(z['offset']) for z in self.all_logins()}
@@ -239,9 +271,9 @@ class AccountsStorage:
 
     @staticmethod
     def get_wg_latest_handshake(public_key=None):
-        latest_handshakes_string = os.popen('wg show wg0 latest-handshakes')
+        latest_handshakes_string = subprocess.check_output(['wg', 'show', 'wg0', 'latest-handshakes'], text=True)
         latest_handshakes = {}
-        for line in latest_handshakes_string.readlines():
+        for line in latest_handshakes_string.splitlines():
             publicKey, handshakeTime = line.split('\t')
             latest_handshakes[publicKey] = int(handshakeTime)
 
@@ -267,9 +299,9 @@ class AccountsStorage:
 
     @staticmethod
     def get_wg_transfer(public_key=None) -> dict:
-        transfer_string = os.popen('wg show wg0 transfer')
+        transfer_string = subprocess.check_output(['wg', 'show', 'wg0', 'transfer'], text=True)
         transfer = {}
-        for line in transfer_string.readlines():
+        for line in transfer_string.splitlines():
             publicKey, rx, tx = line.split('\t')
             transfer[publicKey] = {'rx': int(rx), 'tx': int(tx)}
 
@@ -280,9 +312,9 @@ class AccountsStorage:
 
     @staticmethod
     def get_awg_latest_handshake():
-        out = os.popen('awg show awg0 latest-handshakes')
+        out = subprocess.check_output(['awg', 'show', 'awg0', 'latest-handshakes'], text=True)
         handshakes = {}
-        for line in out.readlines():
+        for line in out.splitlines():
             public_key, handshake_time = line.split('\t')
             handshakes[public_key] = int(handshake_time)
         return handshakes
@@ -298,29 +330,40 @@ class AccountsStorage:
 
     @staticmethod
     def get_awg_transfer():
-        out = os.popen('awg show awg0 transfer')
+        out = subprocess.check_output(['awg', 'show', 'awg0', 'transfer'], text=True)
         transfer = {}
-        for line in out.readlines():
+        for line in out.splitlines():
             public_key, rx, tx = line.split('\t')
             transfer[public_key] = {'rx': int(rx), 'tx': int(tx)}
         return transfer
 
     @staticmethod
-    def fill_raddb_and_wg_from_json():
+    def fill_stores_from_accounts():
         with accountChangeLock():
             print('Start initialization stores')
 
-            logins = list(AccountsStorage().all_logins())
+            logins = []
+            for login in AccountsStorage().all_logins():
+                if LOGIN_NAME_PATTERN.fullmatch(login['id']):
+                    logins.append(login)
+                else:
+                    print(f"Login name {login['id']!r} may not reach a conf: left out")
 
             if vpnmanager.config.WG_ENABLED:
                 wg_service = WGService()
                 wg_service.read_file()
                 wg_service.reset_all()
                 for login in logins:
-                    wg_service.fill(login['id'], login['wg-private'], login['offset'], login['blocked'])
+                    if login.get('wg-private'):
+                        wg_service.fill(login['id'], login['wg-private'], login['offset'], login['blocked'])
                 wg_service.write_file()
 
-            if vpnmanager.config.IPSEC_ENABLED:
+            if vpnmanager.config.OVPN_ENABLED:
+                for login in logins:
+                    openvpn_service.set_client(login['id'], login['offset'], login['blocked'])
+                openvpn_service.prune_clients({login['id'] for login in logins})
+
+            if vpnmanager.config.IPSEC_ENABLED or vpnmanager.config.OVPN_ENABLED:
                 raddb = CredentialsStorage()
                 for login in logins:
                     username, slug = login['id'].split('-', maxsplit=1)

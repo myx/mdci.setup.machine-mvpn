@@ -1,0 +1,21 @@
+#!/bin/sh
+# mvpn-awg-peer add <key> <ipv4/32> | remove <key> - the one change of the running awg0 the manager
+# makes. awg itself reads any file it is named, so the manager is not given awg.
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+export PATH
+
+case "$2" in
+	(*[!A-Za-z0-9+/=]*) echo "ERROR: mvpn-awg-peer: not a key" >&2 ; exit 1 ;;
+esac
+[ "${#2}" = 44 ] || { echo "ERROR: mvpn-awg-peer: not a key" >&2 ; exit 1 ; }
+
+case "$1:$#" in
+	(remove:2) exec awg set awg0 peer "$2" remove ;;
+	(add:3)
+		# the address is one /32 inside the pool the conf of root names
+		! printf '%s\n' "$3" | LC_ALL=C awk -v pool="$( sed -n '/^Address = [0-9.]*\/[0-9]/ { s|^Address = \([0-9.]*/[0-9]*\).*|\1|p ; q ; }' /usr/local/etc/amnezia/awg0.conf )" -f "${0%/*}/mvpn-awg-peer.awk" || exec awg set awg0 peer "$2" allowed-ips "$3"
+	;;
+esac
+echo "ERROR: mvpn-awg-peer: add <key> <ipv4/32> | remove <key>" >&2
+exit 1

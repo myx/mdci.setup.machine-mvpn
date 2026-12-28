@@ -27,7 +27,10 @@ def vpnmanager():
 
 
 @vpnmanager.command()
-def update_last_login():
+def update_last_ipsec_login():
+    import vpnmanager.config
+    if not vpnmanager.config.IPSEC_ENABLED:
+        return
     storage = AccountsStorage()
     for sa in get_sas():
         for connection, sas in sa.items():
@@ -38,13 +41,17 @@ def update_last_login():
 
             print(remote_id)
 
-            if "-" in remote_id:
+            # an SA still connecting has no login time yet
+            if "-" in remote_id and 'established' in sas:
                 username, slug = remote_id.split('-', maxsplit=1)
-                storage.set_last_login(username, slug, (datetime.now() - timedelta(seconds=int(sas['established']))).timestamp())
+                storage.set_last_ipsec_login(username, slug, (datetime.now() - timedelta(seconds=int(sas['established']))).timestamp())
 
 
 @vpnmanager.command()
 def update_last_wg_login():
+    import vpnmanager.config
+    if not vpnmanager.config.WG_ENABLED:
+        return
     storage = AccountsStorage()
     handshakes = storage.get_wg_latest_handshake()
     transfers = storage.get_wg_transfer()
@@ -94,8 +101,8 @@ def update_last_awg_login():
 
 
 @vpnmanager.command()
-def fill_raddb_and_wg_from_json():
-    AccountsStorage.fill_raddb_and_wg_from_json()
+def fill_stores_from_accounts():
+    AccountsStorage.fill_stores_from_accounts()
 
 
 @vpnmanager.command()

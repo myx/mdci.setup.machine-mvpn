@@ -3,29 +3,52 @@ from datetime import datetime
 from ipaddress import IPv6Address, IPv4Address, IPv4Network
 from typing import Optional, Literal, List
 
-from pydantic import BaseModel
+from pydantic import BaseModel, validator
 
 from vpnmanager.schemas.base import Request
+
+
+# a user id and the login id made of it reach the users file, the tunnel confs and the client files
+LOGIN_NAME_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._@-]*')
 
 
 class SwanList(Request):
     kind: Literal["swan_list"] = "swan_list"
 
 
-class SwanUpdate(Request):
+class SwanAccount(Request):
+    """A login to write. Its slug and secret go into the RADIUS users file and the tunnel confs, a line each."""
+
+    user_id: str
+    slug: str
+    secret: str
+    exit_node: Optional[str]
+
+    @validator('user_id')
+    def plainUser(cls, user_id):
+        if len(user_id) > 64 or not LOGIN_NAME_PATTERN.fullmatch(user_id):
+            raise ValueError('user_id: letters, digits, dot, underscore, at and hyphen, 64 at most')
+        return user_id
+
+    @validator('slug')
+    def plainSlug(cls, slug):
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', slug):
+            raise ValueError('slug: letters, digits, dot, underscore and hyphen, 64 at most')
+        return slug
+
+    @validator('secret')
+    def plainSecret(cls, secret):
+        if not re.fullmatch(r'[^"\'\\%\x00-\x1f\x7f-\x9f]+', secret):
+            raise ValueError('secret: empty, or holds a quote, a backslash, a percent sign or a control character')
+        return secret
+
+
+class SwanUpdate(SwanAccount):
     kind: Literal["swan_update"] = "swan_update"
-    user_id: str
-    slug: str
-    secret: str
-    exit_node: Optional[str]
 
 
-class SwanCreate(Request):
+class SwanCreate(SwanAccount):
     kind: Literal["swan_create"] = "swan_create"
-    user_id: str
-    slug: str
-    secret: str
-    exit_node: Optional[str]
 
 
 class SwanUnBlock(Request):
@@ -73,6 +96,17 @@ class SwanAwgConfig(Request):
 
 class SwanAwgConfigResponse(BaseModel):
     kind: Literal["swan_awg_config"] = "swan_awg_config"
+    username: str
+    config: str
+
+
+class SwanOvpnConfig(Request):
+    kind: Literal["swan_ovpn_config"] = "swan_ovpn_config"
+    id: str
+
+
+class SwanOvpnConfigResponse(BaseModel):
+    kind: Literal["swan_ovpn_config"] = "swan_ovpn_config"
     username: str
     config: str
 
@@ -132,8 +166,8 @@ class User(BaseModel):
         line = line.strip(', \n')
         key, value = re.split('\s*:=\s*', line, maxsplit=1)
         value = value.strip('"')
-        if hasattr(self, rados2python(key)):
-            setattr(self, rados2python(key), value)
+        if hasattr(self, radius2python(key)):
+            setattr(self, radius2python(key), value)
 
     def to_string(self):
         padding = ' ' * 6
@@ -155,7 +189,7 @@ class User(BaseModel):
             header = f'{self.user}-{self.alias} Auth-Type := Reject'
 
         props = [
-            f'{padding}{python2rados(key)} := {normalize_attr_value(getattr(self, key))}'
+            f'{padding}{python2radius(key)} := {normalize_attr_value(getattr(self, key))}'
             for key in self.__fields__ if
             key not in used_props and getattr(self, key) is not None
         ]
@@ -166,11 +200,11 @@ class User(BaseModel):
         validate_assignment = True
 
 
-def python2rados(key):
+def python2radius(key):
     if key.startswith('_'):
         key = '#' + key[1:]
     return '-'.join(word[0].upper() + word[1:] for word in key.split('_'))
 
 
-def rados2python(key):
+def radius2python(key):
     return key.lower().replace('-', '_').replace('#', '_')

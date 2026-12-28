@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
 #
-# The machine keeps its own whole firewall script. With every protocol on it
-# gives ipfw the same calls the server always gave, listed sorted in
-# MvpnMachineFirewallCheck.rules.txt. A protocol that is off leaves its port,
-# pool and NAT rows out. The settings are written by the real fragments of the
-# feature and of the machine, run with /usr/local/etc moved into the check
-# folder and the host commands replaced by stubs that log their call.
-# The stub folder stands before the PATH of the caller: a command of a
-# fragment that no stub names runs as the host has it.
+# The machine firewall script against the sorted ipfw calls in
+# MvpnMachineFirewallCheck.rules.txt, its settings written by the real fragments.
+# The stub folder stands before the PATH of the caller: a command that no stub
+# names runs as the host has it.
 
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
 set -eu
 
 machineRoot="$( cd "$( dirname "$0" )/.." && pwd )"

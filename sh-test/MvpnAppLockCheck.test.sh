@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 #
 # One lock across processes for a change of an account: a change waits while another
-# process holds the lock at the lock file the setting names. The rows are in
-# MvpnAppLockCheck.py, which runs against the stand-in host MvpnAppRig.py builds.
-# It needs a Python that holds the packages of data/vpnmanager-app/requirements.txt:
-# name it in MVPN_APP_PYTHON.
+# process holds the lock at the lock file the setting names.
+# Needs MVPN_APP_PYTHON: a Python with data/vpnmanager-app/requirements.txt.
 
 set -eu
 

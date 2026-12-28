@@ -1,18 +1,1 @@
-#!/usr/bin/env bash
-
-# the tinc feature made the network swanmesh and its key. MVPN_MESH says whether this server joins the mesh of servers
-case "${MVPN_MESH:-}" in
-	(yes|no) ;;
-	(*) echo "ERROR: MVPN_MESH must be yes or no, and holds: ${MVPN_MESH:-nothing}" >&2 ; exit 1 ;;
-esac
-
-sysrc tincd_cfg=swanmesh
-if [ "$MVPN_MESH" = yes ] ; then
-	sysrc tincd_enable=YES
-	# monit starts what it checks, so the check stands only on a mesh member
-	rm -f /usr/local/etc/monitrc-mvpn-mesh.conf
-	( umask 277 && printf '%s\n' 'check process tincd' '  with pidfile /var/run/tinc.swanmesh.pid' '  start program = "/usr/sbin/service tincd start"' '  stop program = "/usr/sbin/service tincd stop"' > /usr/local/etc/monitrc-mvpn-mesh.conf )
-else
-	sysrc tincd_enable=NO
-	rm -f /usr/local/etc/monitrc-mvpn-mesh.conf
-fi
+# no step of the machine: setup.feature-mvpn brings the mesh, and project.inf names no such fragment

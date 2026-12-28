@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 #
 # Each backend of the application has its own switch, with no default, and a backend
-# that is off is not read, written or called. The rows are in MvpnAppSwitchCheck.py,
-# which runs against the stand-in host MvpnAppRig.py builds. It needs a Python that
-# holds the packages of data/vpnmanager-app/requirements.txt: name it in
-# MVPN_APP_PYTHON.
+# that is off is not read, written or called.
+# Needs MVPN_APP_PYTHON: a Python with data/vpnmanager-app/requirements.txt.
 
 set -eu
 

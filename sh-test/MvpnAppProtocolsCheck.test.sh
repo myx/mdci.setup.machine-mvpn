@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 #
 # The application names the four protocols the portal reads in the sign-in answer,
-# from the four backend switches of the service environment. The rows are in
-# MvpnAppProtocolsCheck.py, which needs a Python that holds the packages of
-# data/vpnmanager-app/requirements.txt: name it in MVPN_APP_PYTHON.
+# from the four backend switches of the service environment.
+# Needs MVPN_APP_PYTHON: a Python with data/vpnmanager-app/requirements.txt.
 
 set -eu
 

@@ -10,11 +10,12 @@ from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 import vpnmanager.config
 from vpnmanager.domain.accounts_storage import AccountsStorage
-from vpnmanager.domain.authoriztion_provider import authorize, AuthRequired, AuthFailed
+from vpnmanager.domain.authorization_provider import authorize, AuthRequired, AuthFailed
 from vpnmanager.domain.os_config_service import OsConfigService
 from vpnmanager.domain.swan_operations import handle_swan_operations
 from vpnmanager.schemas import known_request_schemas, AuthRequest, AuthSuccess
 from vpnmanager.schemas.base import ExceptionResponse
+from vpnmanager.util.changelock import accountChangeLock
 
 # Generating os related configs
 os_config_service = OsConfigService()
@@ -25,8 +26,10 @@ app = FastAPI()
 @app.on_event("startup")
 def rebuildHostFiles():
     """Rebuild the RADIUS users file, the tunnel confs and the OS files at the start of the service."""
-    AccountsStorage.fill_raddb_and_wg_from_json()
-    os_config_service.generate_all_configs()
+    AccountsStorage.fill_stores_from_accounts()
+    # the hook writes the tunnel confs, under the lock the mesh command takes for the same files
+    with accountChangeLock():
+        os_config_service.generate_all_configs(at_start=True)
 
 
 logger = getLogger(__name__)

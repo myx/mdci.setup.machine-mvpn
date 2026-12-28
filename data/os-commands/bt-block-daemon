@@ -1,10 +1,10 @@
 #!/bin/sh
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
 export LANG=en_US.UTF-8
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 LOG=/var/log/suricata/eve.json
-THRESHOLD=/usr/local/etc/suricata/threshold.conf
 
-_FIFO=/tmp/bt-block-$$.fifo
+_FIFO=/var/run/bt-block-daemon.fifo
 _TAIL_PID=
 
 _cleanup() {
@@ -42,12 +42,13 @@ _swanctl_retry() {
         sas=$(swanctl --list-sas 2>/dev/null)
         case "$field" in
             real)
-                result=$(echo "$sas" | grep "EAP:" | grep "$vpn_ip" | sed 's/.* @ \([0-9.]*\)\[.*/\1/')
-                [ -z "$result" ] && result=$(echo "$sas" | grep "remote '.*' @.*$vpn_ip" | head -1 | sed 's/.* @ \([0-9.]*\)\[.*/\1/')
+                # -w: the address whole, so that 10.0.0.1 is not found in 10.0.0.10
+                result=$(echo "$sas" | grep "EAP:" | grep -F -w -- "$vpn_ip" | sed 's/.* @ \([0-9.]*\)\[.*/\1/')
+                [ -z "$result" ] && result=$(echo "$sas" | grep "remote '.*' @" | grep -F -w -- "$vpn_ip" | head -1 | sed 's/.* @ \([0-9.]*\)\[.*/\1/')
                 ;;
             acct)
-                result=$(echo "$sas" | grep "EAP:" | grep "$vpn_ip" | sed "s/.*EAP: '\\([^']*\\)'.*/\\1/")
-                [ -z "$result" ] && result=$(echo "$sas" | grep "remote '.*' @.*$vpn_ip" | head -1 | sed "s/.*remote '\\([^']*\\)'.*/\\1/")
+                result=$(echo "$sas" | grep "EAP:" | grep -F -w -- "$vpn_ip" | sed "s/.*EAP: '\\([^']*\\)'.*/\\1/")
+                [ -z "$result" ] && result=$(echo "$sas" | grep "remote '.*' @" | grep -F -w -- "$vpn_ip" | head -1 | sed "s/.*remote '\\([^']*\\)'.*/\\1/")
                 ;;
         esac
         [ -n "$result" ] && echo "$result" && return
@@ -81,28 +82,20 @@ get_account() {
     esac
 }
 
-add_suppress() {
-    local ip="$1"
-    for sid in 9003 9004 9005 9006; do
-        grep -q "sig_id $sid, track by_src, ip $ip$" "$THRESHOLD" 2>/dev/null && continue
-        echo "suppress gen_id 1, sig_id $sid, track by_src, ip $ip" >> "$THRESHOLD"
-    done
-    kill -USR2 "$(cat /var/run/suricata.pid 2>/dev/null)" 2>/dev/null
-}
-
 notify_slack() {
     local account="$1" vpn_ip="$2" real_ip="$3" iface="$4" sig="$5" dest_ip="$6" dest_port="$7" raw_line="$8"
-    [ -z "${BT_SLACK_TOKEN}" ] && return 0
+    [ -n "${BT_SLACK_TOKEN}" ] && [ -n "${BT_SLACK_CHANNEL}" ] || return 0
     local host; host=$(hostname)
     local json response ts raw_escaped thread_json
 
     json=$(printf \
         '{"channel":"%s","blocks":[{"type":"header","text":{"type":"plain_text","text":":warning: BitTorrent Detected","emoji":true}},{"type":"section","fields":[{"type":"mrkdwn","text":"*Account:*\n`%s`"},{"type":"mrkdwn","text":"*VPN IP:*\n`%s`"},{"type":"mrkdwn","text":"*Real IP:*\n`%s`"},{"type":"mrkdwn","text":"*Interface:*\n%s"}]},{"type":"context","elements":[{"type":"mrkdwn","text":":computer: %s"}]}]}' \
-        "${BT_SLACK_CHANNEL:-C02FS8XR6E7}" \
+        "${BT_SLACK_CHANNEL}" \
         "${account:-(unknown)}" "$vpn_ip" "${real_ip:-(unknown)}" "$iface" "$host")
 
-    response=$(curl -sf -X POST "https://slack.com/api/chat.postMessage" \
-        -H "Authorization: Bearer ${BT_SLACK_TOKEN}" \
+    # the token goes on curl's input: a command line is read by every user of the host
+    response=$(printf 'Authorization: Bearer %s\n' "$BT_SLACK_TOKEN" | curl -sf -X POST "https://slack.com/api/chat.postMessage" \
+        -H @- \
         -H "Content-Type: application/json; charset=utf-8" \
         -d "$json" 2>/dev/null)
 
@@ -112,17 +105,19 @@ notify_slack() {
     raw_escaped=$(printf '%s' "$raw_line" | sed 's/\\/\\\\/g; s/"/\\"/g')
     thread_json=$(printf \
         '{"channel":"%s","thread_ts":"%s","blocks":[{"type":"section","text":{"type":"mrkdwn","text":":mag: *Detection details*\n• *Signature:* `%s`\n• *Dest:* `%s:%s`\n• *Account:* `%s`\n• *VPN IP:* `%s` → *Real IP:* `%s`\n• *Interface:* `%s`\n• *Host:* `%s`"}},{"type":"section","text":{"type":"mrkdwn","text":"*Raw alert:*\n```%s```"}}]}' \
-        "${BT_SLACK_CHANNEL:-C02FS8XR6E7}" "$ts" \
+        "${BT_SLACK_CHANNEL}" "$ts" \
         "$sig" "$dest_ip" "$dest_port" \
         "${account:-(unknown)}" "$vpn_ip" "${real_ip:-(unknown)}" "$iface" "$host" \
         "$raw_escaped")
 
-    curl -sf -X POST "https://slack.com/api/chat.postMessage" \
-        -H "Authorization: Bearer ${BT_SLACK_TOKEN}" \
+    printf 'Authorization: Bearer %s\n' "$BT_SLACK_TOKEN" | curl -sf -X POST "https://slack.com/api/chat.postMessage" \
+        -H @- \
         -H "Content-Type: application/json; charset=utf-8" \
         -d "$thread_json" >/dev/null 2>&1 &
 }
 
+# a daemon that was killed left its pipe
+rm -f "$_FIFO"
 mkfifo "$_FIFO"
 tail -n 0 -F "$LOG" > "$_FIFO" &
 _TAIL_PID=$!
@@ -140,7 +135,6 @@ while IFS= read -r line; do
             [ "$src" = "$line" ] && continue
             real=$(get_real_ip "$src" "$iface")
             account=$(get_account "$src" "$iface")
-            add_suppress "$src"
             slack_iface="$iface"; [ "$slack_iface" = "wan" ] && slack_iface=ipsec
             notify_slack "$account" "$src" "$real" "$slack_iface" "$sig" "$dest_ip" "$dest_port" "$line"
             logger -t bt-block "detected: $src${real:+ (real: $real)}${sig:+ reason: $sig}${account:+ account: $account}"

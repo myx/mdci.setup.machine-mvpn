@@ -2,9 +2,7 @@
 #
 # The portal keys: the manager checks a token against the public keys the instance
 # gives it in its JWKS file, holds no key in its code, and accepts no shared secret.
-# The rows are in MvpnAppAuthCheck.py, which runs against the stand-in host
-# MvpnAppRig.py builds. It needs a Python that holds the packages of
-# data/vpnmanager-app/requirements.txt: name it in MVPN_APP_PYTHON.
+# Needs MVPN_APP_PYTHON: a Python with data/vpnmanager-app/requirements.txt.
 
 set -eu
 

@@ -4,7 +4,7 @@ mkdir -p /usr/local/etc/suricata/rules /usr/local/etc/bt-block /var/log/suricata
 
 cat "$MDCI_FILES_PATH/mvpn-machine/bt.rules" > /usr/local/etc/suricata/rules/bt.rules
 
-# the threshold file: the rows a running detector added go, and each rule gets its one limit again
+# the threshold file: the suppress rows an earlier detector added go, and each rule gets its one limit again
 [ -f /usr/local/etc/suricata/threshold.conf ] || : > /usr/local/etc/suricata/threshold.conf
 (
 	confTemp="$( mktemp /usr/local/etc/suricata/threshold.conf.XXXXXX )"
@@ -19,6 +19,7 @@ homeNet=""
 [ "$MVPN_IKEV2" != yes ] && [ "$MVPN_IKEV1" != yes ] || homeNet="$MVPN_POOL_IPV4_IKE"
 [ "$MVPN_WIREGUARD" != yes ] || homeNet="${homeNet:+$homeNet, }$MVPN_POOL_IPV4_WIREGUARD"
 [ "$MVPN_AMNEZIAWG" != yes ] || homeNet="${homeNet:+$homeNet, }$MVPN_POOL_IPV4_AMNEZIAWG"
+[ "$MVPN_OPENVPN" != yes ] || homeNet="${homeNet:+$homeNet, }$MVPN_POOL_IPV4_OPENVPN_UDP, $MVPN_POOL_IPV4_OPENVPN_TCP"
 (
 	confTemp="$( mktemp /usr/local/etc/suricata/suricata.yaml.XXXXXX )"
 	trap 'rm -f -- "$confTemp"' EXIT

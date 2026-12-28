@@ -1,4 +1,10 @@
 #!/usr/bin/env sh
-/usr/local/vpnmanager_venv/bin/python3 /usr/local/vpnmanager/vpnmanager/cli/vpnmanager.py update-last-login
-/usr/local/vpnmanager_venv/bin/python3 /usr/local/vpnmanager/vpnmanager/cli/vpnmanager.py update-last-wg-login
-/usr/local/vpnmanager_venv/bin/python3 /usr/local/vpnmanager/vpnmanager/cli/vpnmanager.py update-last-awg-login
+[ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
+# cron gives a bare PATH, and wg and awg are under /usr/local
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+# every command runs, and the exit status says that one of them failed
+periodicStatus=0
+/usr/local/vpnmanager_venv/bin/python3 /usr/local/vpnmanager/vpnmanager/cli/vpnmanager.py update-last-ipsec-login || periodicStatus=1
+/usr/local/vpnmanager_venv/bin/python3 /usr/local/vpnmanager/vpnmanager/cli/vpnmanager.py update-last-wg-login || periodicStatus=1
+/usr/local/vpnmanager_venv/bin/python3 /usr/local/vpnmanager/vpnmanager/cli/vpnmanager.py update-last-awg-login || periodicStatus=1
+exit $periodicStatus

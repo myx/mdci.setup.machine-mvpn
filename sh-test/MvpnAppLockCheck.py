@@ -50,9 +50,9 @@ fcntl.flock(lockFile, fcntl.LOCK_UN)
 """
 
 
-def waitsWhileAnotherProcessHoldsLock(action, effectHappened):
+def waitsWhileAnotherProcessHoldsLock(action, effectHappened, lockPath=None):
     """Whether the action waited while the lock was held, then landed once it was released."""
-    lockPath = getattr(vpnmanager.config, "LOCK_FILE_PATH", os.path.join(hostRig.rootPath, "data", "vpnmanager.lock"))
+    lockPath = lockPath or vpnmanager.config.LOCK_FILE_PATH
     heldPath = os.path.join(hostRig.rootPath, "state", "lock-held")
     releasePath = os.path.join(hostRig.rootPath, "state", "lock-release")
     for pathName in (heldPath, releasePath):
@@ -107,7 +107,7 @@ usersPath = os.path.join(hostRig.rootPath, "raddb", "users")
 open(usersPath, "w").write("")
 checkRow("a rebuild from the account files waits for the same lock and writes the users file once it is released",
          waitsWhileAnotherProcessHoldsLock(
-             lambda: AccountsStorage.fill_raddb_and_wg_from_json(),
+             lambda: AccountsStorage.fill_stores_from_accounts(),
              lambda: "alice-base" in open(usersPath).read()))
 
 from click.testing import CliRunner
@@ -120,6 +120,57 @@ checkRow("the offset rewrite command waits for the same lock and lands once it i
          waitsWhileAnotherProcessHoldsLock(
              lambda: CliRunner().invoke(cliModule.vpnmanager, ["rewrite-all-ip-offsets"], input="y\n"),
              lambda: accountStore.read("alice")["alice-base"]["offset"] != 7))
+checkRow("a login time written by a cron command waits for the same lock and lands once it is released",
+         waitsWhileAnotherProcessHoldsLock(
+             lambda: accountStore.set_last_ipsec_login("alice", "base", 1700000000),
+             lambda: accountStore.read("alice")["alice-base"]["last-login-swan-at"] == 1700000000))
+
+from vpnmanager.util.atomic import AtomicOpen
+
+sharedPath = os.path.join(hostRig.rootPath, "data", "shared.txt")
+
+
+def sharedText():
+    with open(sharedPath) as sharedFile:
+        return sharedFile.read()
+
+
+def writeShared():
+    with AtomicOpen(sharedPath, "w") as sharedFile:
+        sharedFile.write("new")
+
+
+with open(sharedPath, "w") as sharedFile:
+    sharedFile.write("old text")
+checkRow("a write leaves a file another process holds as it was, until that process lets it go",
+         waitsWhileAnotherProcessHoldsLock(writeShared, lambda: sharedText() != "old text", sharedPath)
+         and sharedText() == "new")
+readTexts = []
+
+
+def readShared():
+    with AtomicOpen(sharedPath, "r") as sharedFile:
+        readTexts.append(sharedFile.read())
+
+
+checkRow("a read waits while another process holds the file",
+         waitsWhileAnotherProcessHoldsLock(readShared, lambda: bool(readTexts), sharedPath) and readTexts == ["new"])
+
+with open(sharedPath) as heldRead:
+    writeShared()
+    with open(sharedPath, "w") as sharedFile:
+        sharedFile.write("old text")
+    with open(sharedPath) as openBefore:
+        writeShared()
+        checkRow("a reader that holds the file from before a write keeps the whole old content", openBefore.read() == "old text")
+try:
+    with AtomicOpen(sharedPath, "w") as sharedFile:
+        sharedFile.write("half")
+        raise RuntimeError
+except RuntimeError:
+    pass
+checkRow("a write that fails midway leaves the file as it was, and no other file beside it",
+         sharedText() == "new" and [name for name in os.listdir(os.path.dirname(sharedPath)) if name.startswith("shared.")] == ["shared.txt"])
 
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

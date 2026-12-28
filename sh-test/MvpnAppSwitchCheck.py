@@ -89,7 +89,7 @@ checkRow("with WireGuard off a new login holds no wg key, the wg conf stays as i
 checkRow("with AmneziaWG off a new login holds no awg key, the awg conf stays as it was and no awg tool is called",
          firstLogin["awg-private"] is None and confText("amnezia", "awg0.conf") == awgBefore
          and hostRig.toolCalls("awg") == [])
-listed = accountStore.list_user_slugs("alice")
+listed = accountStore.list_logins("alice")
 checkRow("with WireGuard and AmneziaWG off a list names no public key of either and calls neither tool",
          listed[0]["wg_public"] is None and listed[0]["awg_public"] is None
          and hostRig.toolCalls("wg") == [] and hostRig.toolCalls("awg") == [])
@@ -172,11 +172,42 @@ hostRig.forgetToolCalls()
 usersBefore = open(usersPath).read()
 wgBefore = confText("wireguard", "wg0.conf")
 awgBefore = confText("amnezia", "awg0.conf")
-AccountsStorage.fill_raddb_and_wg_from_json()
+AccountsStorage.fill_stores_from_accounts()
 checkRow("a rebuild with every backend off reads and writes no host file and calls no tool",
          open(usersPath).read() == usersBefore and confText("wireguard", "wg0.conf") == wgBefore
          and confText("amnezia", "awg0.conf") == awgBefore
          and hostRig.toolCalls("wg") == [] and hostRig.toolCalls("awg") == [])
+
+
+def freshService(switchValues, serviceCode):
+    """The code run in a child process of its own, which holds no pool or path of a backend that is off."""
+    childEnv = dict(os.environ)
+    childEnv.update(dict(zip(SWITCH_NAMES, switchValues)))
+    return subprocess.run([sys.executable, "-c", "from vpnmanager.domain.os_config_service import OsConfigService\n"
+                           "OsConfigService._hostname = 'vpnhost'\n"
+                           "from vpnmanager.domain.accounts_storage import AccountsStorage\n" + serviceCode],
+                          env=childEnv, capture_output=True, text=True)
+
+
+def ruleKinds(loginId):
+    with open(os.path.join(hostRig.rootPath, "data", "ip4-rules.txt")) as rulesFile:
+        return [line.split()[-1] for line in rulesFile if " " + loginId + " " in line]
+
+
+start = freshService(("true", "false", "false", "false"), "AccountsStorage().write('bob', 'alice', 'ikeexit', 's', 'vpnother')")
+checkRow("with IKE alone on, a login with an exit node is written, with the IKE rule alone",
+         start.returncode == 0 and ruleKinds("alice-ikeexit") == ["ipsec"])
+start = freshService(("false", "true", "false", "false"), "AccountsStorage().write('bob', 'alice', 'wgexit', 's', 'vpnother')")
+checkRow("with WireGuard alone on, a login with an exit node is written, with the wg rule alone",
+         start.returncode == 0 and ruleKinds("alice-wgexit") == ["wg"])
+
+# alice-first and alice-ikeexit were written with WireGuard off, so they hold no wg key
+start = freshService(("false", "true", "false", "false"), "AccountsStorage.fill_stores_from_accounts()")
+checkRow("WireGuard turned on over logins with no wg key, the start rebuild runs and adds no peer for them",
+         start.returncode == 0 and "None" not in confText("wireguard", "wg0.conf")
+         and "#alice-wgexit" in confText("wireguard", "wg0.conf"))
+start = freshService(("false", "true", "false", "false"), "AccountsStorage().write('bob', 'alice', 'first', 'secret-9', 'vpnhost')")
+checkRow("a login with no wg key is still changed once WireGuard is on", start.returncode == 0)
 
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

@@ -1,14 +1,17 @@
-import os
+import subprocess
 import vpnmanager.config
 from vpnmanager.domain.awg_commands import get_publickey as awg_get_publickey
 from vpnmanager.domain.dhcp import get_awg_ipv4_by_offset
 from vpnmanager.domain.wireguard_service import WGService
 
 
+AWG_PEER_COMMAND = '/usr/local/sbin/mvpn-awg-peer'
+
+
 class AWGService(WGService):
 
     def __init__(self):
-        super().__init__(config_path=vpnmanager.config.AWG_CONFIG_PATH)
+        super().__init__(config_path=getattr(vpnmanager.config, 'AWG_CONFIG_PATH', None))
 
     def create_peer(self, username, private_key, offset):
         self.read_file()
@@ -21,21 +24,23 @@ class AWGService(WGService):
             self.add_peer(public_key, f'#{username}')
             self.add_attr(public_key, 'AllowedIPs', str(get_awg_ipv4_by_offset(offset)) + '/32')
         self.write_file()
-        os.system(f'sudo awg set awg0 peer {public_key} allowed-ips {get_awg_ipv4_by_offset(offset)}/32')
+        # awg set would let a blocked login in again
+        if self.get_peer_enabled(public_key):
+            subprocess.run(['sudo', AWG_PEER_COMMAND, 'add', public_key, f'{get_awg_ipv4_by_offset(offset)}/32'])
 
     def delete_peer(self, private_key):
         self.read_file()
         public_key = awg_get_publickey(private_key)
         self.del_peer(public_key)
         self.write_file()
-        os.system(f'sudo awg set awg0 peer {public_key} remove')
+        subprocess.run(['sudo', AWG_PEER_COMMAND, 'remove', public_key], check=True)
 
     def block_peer(self, private_key):
         self.read_file()
         public_key = awg_get_publickey(private_key)
         self.disable_peer(public_key)
         self.write_file()
-        os.system(f'sudo awg set awg0 peer {public_key} remove')
+        subprocess.run(['sudo', AWG_PEER_COMMAND, 'remove', public_key], check=True)
 
     def unblock_peer(self, private_key):
         self.read_file()
@@ -47,7 +52,7 @@ class AWGService(WGService):
             allowed_ips = ','.join(str(ip) for ip in allowed_ips)
         self.write_file()
         if allowed_ips:
-            os.system(f'sudo awg set awg0 peer {public_key} allowed-ips {allowed_ips}')
+            subprocess.run(['sudo', AWG_PEER_COMMAND, 'add', public_key, allowed_ips])
 
     def fill(self, username, private_key, offset, blocked=None):
         public_key = awg_get_publickey(private_key)

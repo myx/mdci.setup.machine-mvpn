@@ -2,9 +2,8 @@
 #
 # The account store: one JSON file an owner, its fields, its offsets, the list rows
 # it builds, the login times and traffic it records, and the wg and awg tables it
-# reads. The rows are in MvpnAppStoreCheck.py, which runs against the stand-in host
-# MvpnAppRig.py builds. It needs a Python that holds the packages of
-# data/vpnmanager-app/requirements.txt: name it in MVPN_APP_PYTHON.
+# reads.
+# Needs MVPN_APP_PYTHON: a Python with data/vpnmanager-app/requirements.txt.
 
 set -eu
 

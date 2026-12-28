@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+
+if [ "$MVPN_OPENVPN" != yes ] ; then
+	# what an earlier install served is taken down. The PKI stays for a later yes
+	[ -f /usr/local/etc/mvpn/openvpn.conf ] || exit 0
+	sysrc openvpn_enable=NO openvpn_tcp_enable=NO
+	rm -f /usr/local/etc/monitrc-mvpn-openvpn.conf
+	! command -v monit > /dev/null 2>&1 || monit reload
+	for instanceName in openvpn openvpn_tcp ; do
+		service "$instanceName" onestop < /dev/null > /dev/null 2>&1 || :
+	done
+	ipfw -q delete 313 314 509 510 698 699 || :
+	ipfw -q delete 98 || :
+	rm -f /usr/local/etc/mvpn/openvpn.conf /usr/local/etc/openvpn/radius.secret /usr/local/etc/rc.d/openvpn_tcp
+	# with IPsec off no manager run writes the users file again, and its logins would stay
+	if [ "$MVPN_IKEV2" != yes ] && [ "$MVPN_IKEV1" != yes ] && [ -f /usr/local/etc/raddb/users ] ; then
+		: > /usr/local/etc/raddb/users
+		[ ! -f /usr/local/etc/vpnmanager/radius.users ] || : > /usr/local/etc/vpnmanager/radius.users
+	fi
+	exit 0
+fi
+
+for inputName in MVPN_NAME MVPN_SSH_PORT MVPN_RADIUS_SECRET MVPN_OPENVPN_UDP_PORT MVPN_OPENVPN_TCP_PORT MVPN_POOL_IPV4_OPENVPN_UDP MVPN_POOL_IPV6_OPENVPN_UDP MVPN_POOL_IPV4_OPENVPN_TCP MVPN_POOL_IPV6_OPENVPN_TCP ; do
+	[ -n "${!inputName:-}" ] || { echo "ERROR: $inputName is not set in the instance project" >&2 ; exit 1 ; }
+done
+
+# every value below reaches a config file
+case "$MVPN_NAME" in
+	(*[!A-Za-z0-9.-]*) echo "ERROR: MVPN_NAME is not a host name" >&2 ; exit 1 ;;
+esac
+case "$MVPN_RADIUS_SECRET" in
+	(*[[:space:][:cntrl:]\"\'\\#]*) echo "ERROR: MVPN_RADIUS_SECRET holds a space, a quote, a backslash or a hash" >&2 ; exit 1 ;;
+esac
+for inputName in MVPN_OPENVPN_UDP_PORT MVPN_OPENVPN_TCP_PORT ; do
+	[[ ${!inputName} =~ ^[1-9][0-9]{0,4}$ ]] && [ "${!inputName}" -le 65535 ] || { echo "ERROR: $inputName is not a port number" >&2 ; exit 1 ; }
+done
+for takenPort in 80 443 "$MVPN_SSH_PORT" ; do
+	[ "$MVPN_OPENVPN_TCP_PORT" != "$takenPort" ] || { echo "ERROR: MVPN_OPENVPN_TCP_PORT $takenPort is held by nginx or sshd" >&2 ; exit 1 ; }
+done
+# the manager gives each account one address of each pool, so a pool has a bounded size
+for inputName in MVPN_POOL_IPV4_OPENVPN_UDP MVPN_POOL_IPV4_OPENVPN_TCP ; do
+	[[ ${!inputName} =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/(1[6-9]|2[0-9])$ ]] || { echo "ERROR: $inputName is not an IPv4 pool of /16 to /29" >&2 ; exit 1 ; }
+done
+for inputName in MVPN_POOL_IPV6_OPENVPN_UDP MVPN_POOL_IPV6_OPENVPN_TCP ; do
+	[[ ${!inputName} =~ ^[0-9a-fA-F:]+/(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-4])$ ]] || { echo "ERROR: $inputName is not an IPv6 pool of /64 to /124" >&2 ; exit 1 ; }
+done
+pkg install -y openvpn gnu-ipcalc
+
+# two pools overlap where both, cut to the shorter prefix, are one network
+for ipFamily in 4 6 ; do
+	udpName="MVPN_POOL_IPV${ipFamily}_OPENVPN_UDP" tcpName="MVPN_POOL_IPV${ipFamily}_OPENVPN_TCP"
+	udpPool="${!udpName}" tcpPool="${!tcpName}"
+	shortPrefix=$(( ${udpPool#*/} < ${tcpPool#*/} ? ${udpPool#*/} : ${tcpPool#*/} ))
+	udpNetwork="$( ipcalc --no-decorate --network "${udpPool%/*}/$shortPrefix" )"
+	tcpNetwork="$( ipcalc --no-decorate --network "${tcpPool%/*}/$shortPrefix" )"
+	[ "$udpNetwork" != "$tcpNetwork" ] || { echo "ERROR: $tcpName overlaps the pool of UDP: each instance has its own" >&2 ; exit 1 ; }
+done
+
+mkdir -p /usr/local/etc/openvpn/pki /usr/local/etc/openvpn/run /usr/local/etc/openvpn/ccd-udp /usr/local/etc/openvpn/ccd-tcp
+chmod 755 /usr/local/etc/openvpn
+
+# the CA and the certificates are made here, and no private key leaves the host. The CA of an issued profile is never made again
+(
+	umask 077
+	cd /usr/local/etc/openvpn/pki
+	[ -s ca.crt ] || openssl req -x509 -newkey rsa:2048 -days 3650 -nodes -keyout ca.key -out ca.crt -subj "/CN=$MVPN_NAME OpenVPN CA"
+	if [ ! -s server.key ] || [ ! -s server.crt ] || ! openssl verify -CAfile ca.crt server.crt > /dev/null 2>&1 ; then
+		trap 'rm -f -- server.csr server.ext' EXIT
+		openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj "/CN=$MVPN_NAME"
+		printf '%s\n' 'extendedKeyUsage=serverAuth' 'keyUsage=digitalSignature,keyEncipherment' 'basicConstraints=CA:FALSE' > server.ext
+		openssl x509 -req -days 3650 -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -extfile server.ext -out server.crt
+	fi
+	[ -s tls-crypt.key ] || openvpn --genkey tls-crypt tls-crypt.key
+)
+
+# the password check of both instances asks the RADIUS server of this host, with the secret read from a file
+(
+	umask 077
+	printf '%s\n' "$MVPN_RADIUS_SECRET" > /usr/local/etc/openvpn/radius.secret
+)
+chmod 640 /usr/local/etc/openvpn/radius.secret
+install -m 750 "$MDCI_FILES_PATH/mvpn-openvpn/auth-radius" /usr/local/etc/openvpn/auth-radius.sh
+# the server drops root to the user of the package: it runs the password check and keeps its sockets and scratch files
+chgrp openvpn /usr/local/etc/openvpn/radius.secret /usr/local/etc/openvpn/auth-radius.sh
+chown openvpn /usr/local/etc/openvpn/run
+
+for instanceProto in udp tcp ; do
+	if [ "$instanceProto" = udp ] ; then
+		instanceFile=server.conf instancePort="$MVPN_OPENVPN_UDP_PORT" instancePool4="$MVPN_POOL_IPV4_OPENVPN_UDP" instancePool6="$MVPN_POOL_IPV6_OPENVPN_UDP"
+	else
+		instanceFile=openvpn_tcp.conf instancePort="$MVPN_OPENVPN_TCP_PORT" instancePool4="$MVPN_POOL_IPV4_OPENVPN_TCP" instancePool6="$MVPN_POOL_IPV6_OPENVPN_TCP"
+	fi
+	instanceNetwork="$( ipcalc --no-decorate --network "$instancePool4" )"
+	instanceNetmask="$( ipcalc --no-decorate --netmask "$instancePool4" )"
+	(
+		umask 077
+		confTemp="$( mktemp "/usr/local/etc/openvpn/$instanceFile.XXXXXX" )"
+		trap 'rm -f -- "$confTemp"' EXIT
+		{
+			sed -e "s|@PROTO@|$instanceProto|g" -e "s|@PORT@|$instancePort|g" -e "s|@NETWORK4@|$instanceNetwork|g" -e "s|@NETMASK4@|$instanceNetmask|g" -e "s|@POOL6@|$instancePool6|g" "$MDCI_FILES_PATH/mvpn-openvpn/server.conf"
+			[ "$instanceProto" != udp ] || echo 'explicit-exit-notify 1'
+		} > "$confTemp"
+		mv -f "$confTemp" "/usr/local/etc/openvpn/$instanceFile"
+	)
+done
+
+# what the firewall rule file reads
+mkdir -p /usr/local/etc/mvpn
+printf '%s\n' "mvpnOpenvpnUdpPort=$MVPN_OPENVPN_UDP_PORT" "mvpnOpenvpnTcpPort=$MVPN_OPENVPN_TCP_PORT" \
+	"mvpnOpenvpnUdpPoolIpv4=$MVPN_POOL_IPV4_OPENVPN_UDP" "mvpnOpenvpnUdpPoolIpv6=$MVPN_POOL_IPV6_OPENVPN_UDP" \
+	"mvpnOpenvpnTcpPoolIpv4=$MVPN_POOL_IPV4_OPENVPN_TCP" "mvpnOpenvpnTcpPoolIpv6=$MVPN_POOL_IPV6_OPENVPN_TCP" > /usr/local/etc/mvpn/openvpn.conf
+
+# the second instance runs the rc script of the port under a second name
+ln -sfn openvpn /usr/local/etc/rc.d/openvpn_tcp
+sysrc openvpn_enable=YES
+sysrc openvpn_configfile=/usr/local/etc/openvpn/server.conf
+sysrc openvpn_tcp_enable=YES
+sysrc openvpn_tcp_configfile=/usr/local/etc/openvpn/openvpn_tcp.conf
+
+for instanceName in openvpn openvpn_tcp ; do
+	printf 'check process %s with pidfile /var/run/%s.pid\n    start program = "/usr/sbin/service %s start"\n    stop  program = "/usr/sbin/service %s stop"\n    if not exist then restart\n' "$instanceName" "$instanceName" "$instanceName" "$instanceName"
+done > /usr/local/etc/monitrc-mvpn-openvpn.conf
+chmod 400 /usr/local/etc/monitrc-mvpn-openvpn.conf

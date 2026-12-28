@@ -145,7 +145,7 @@ checkRow("a second storage writing one login keeps the other entries",
          and entryOf("alice-tablet").splitlines()[0] == 'alice-tablet Cleartext-Password := "secret-6"')
 
 accountStore.block("alice", "alice-phone")
-AccountsStorage.fill_raddb_and_wg_from_json()
+AccountsStorage.fill_stores_from_accounts()
 checkRow("a rebuild from the account files gives every login the entry of its account",
          entryCount() == 3
          and entryOf("alice-tablet").splitlines()[0] == 'alice-tablet Cleartext-Password := "secret-2"'
