@@ -6,7 +6,7 @@
 # Reads only already-established WireGuard/AmneziaWG/strongSwan daemon
 # state (wg/awg dump, swanctl --list-sas) -- no packet capture. Resolves
 # each peer/SA to a real account by exact WG/AWG pubkey match or IKEv2
-# EAP identity against /usr/local/etc/swanmanager/accounts/*.account.json,
+# EAP identity against /usr/local/etc/vpnmanager/accounts/*.account.json,
 # never by tunnel IP alone (see ncz/infra/accounts-ncz/MAGIC.md). Only a
 # peer/SA genuinely seen connected/exchanging this snapshot is emitted --
 # never a configured-peer roster, never cumulative-since-ever.
@@ -22,7 +22,7 @@
 #   differ from the node this ran on -- this node is this row's *entry*
 #   node; entry_node itself is tagged by the caller when merging).
 set -eu
-ACCOUNTS_DIR=/usr/local/etc/swanmanager/accounts
+ACCOUNTS_DIR=/usr/local/etc/vpnmanager/accounts
 IFACES=$(ifconfig -l)
 NOW=$(date +%s)
 # A WG/AWG peer is only "seen this probe" if its own latest-handshake

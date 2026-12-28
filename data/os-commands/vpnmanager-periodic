@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+/usr/local/vpnmanager_venv/bin/python3 /usr/local/vpnmanager/vpnmanager/cli/vpnmanager.py update-last-login
+/usr/local/vpnmanager_venv/bin/python3 /usr/local/vpnmanager/vpnmanager/cli/vpnmanager.py update-last-wg-login
+/usr/local/vpnmanager_venv/bin/python3 /usr/local/vpnmanager/vpnmanager/cli/vpnmanager.py update-last-awg-login

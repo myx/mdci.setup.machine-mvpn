@@ -1,74 +1,88 @@
 #!/usr/bin/env bash
 
-[ -n "${MVPN_JWT_SECRET:-}" ] || { echo "ERROR: MVPN_JWT_SECRET is not set in the instance project" >&2 ; exit 1 ; }
-
-# the application keeps IKE accounts and WireGuard peers always, and has a switch for AmneziaWG only
-if [ "$MVPN_WIREGUARD" != yes ] || { [ "$MVPN_IKEV2" != yes ] && [ "$MVPN_IKEV1" != yes ] ; } ; then
-	echo "ERROR: the application needs MVPN_WIREGUARD and one of MVPN_IKEV2 and MVPN_IKEV1 set to yes" >&2
-	exit 1
-fi
+[ -n "${MVPN_JWKS:-}" ] || { echo "ERROR: MVPN_JWKS is not set in the instance project: the portal keys the manager trusts" >&2 ; exit 1 ; }
 
 # the service runs as its own user, made here. It writes the RADIUS users file, and reads the charon socket only wheel may read
 myx.common lib/installUser mvpn "VPN service"
 myx.common lib/installUserGroupMembership mvpn freeradius
 chmod g+rw /usr/local/etc/raddb/users
 myx.common lib/installUserGroupMembership mvpn wheel
-sysrc swanmanager_user=mvpn
+sysrc vpnmanager_user=mvpn
 
-mkdir -p /usr/local/etc/swanmanager/accounts /usr/local/etc/swanmanager/data
+mkdir -p /usr/local/etc/vpnmanager/accounts /usr/local/etc/vpnmanager/data
 
-# the protocols the server names to a client at sign-in
-protocolNames=""
-for switchPair in MVPN_IKEV2:ikev2 MVPN_IKEV1:ikev1 MVPN_WIREGUARD:wireguard MVPN_AMNEZIAWG:amneziawg MVPN_SSTP:sstp MVPN_OPENVPN:openvpn ; do
-	switchName="${switchPair%%:*}"
-	[ "${!switchName}" != yes ] || protocolNames="${protocolNames:+$protocolNames }${switchPair#*:}"
-done
+# the portal keys the manager trusts, written whole from the instance project; they are public keys
+(
+	umask 022
+	jwksTemp="$( mktemp /usr/local/etc/vpnmanager/jwks.json.XXXXXX )"
+	trap 'rm -f -- "$jwksTemp"' EXIT
+	printf '%s\n' "$MVPN_JWKS" > "$jwksTemp"
+	[ -f /usr/local/etc/vpnmanager/jwks.json ] || : > /usr/local/etc/vpnmanager/jwks.json
+	chmod 644 /usr/local/etc/vpnmanager/jwks.json
+	cat "$jwksTemp" > /usr/local/etc/vpnmanager/jwks.json
+)
+
+# one switch for each backend of the application, set from the protocol switches of the instance project
+ipsecEnabled=false
+if [ "$MVPN_IKEV2" = yes ] || [ "$MVPN_IKEV1" = yes ] ; then ipsecEnabled=true ; fi
+wireguardEnabled=false
+if [ "$MVPN_WIREGUARD" = yes ] ; then wireguardEnabled=true ; fi
+amneziawgEnabled=false
+if [ "$MVPN_AMNEZIAWG" = yes ] ; then amneziawgEnabled=true ; fi
+openvpnEnabled=false
+if [ "$MVPN_OPENVPN" = yes ] ; then openvpnEnabled=true ; fi
 
 # the service environment is written whole, each value in single quotes. It holds secrets: only root and the service group read it
 (
 	umask 027
-	envTemp="$( mktemp /usr/local/etc/swanmanager/.env.XXXXXX )"
+	envTemp="$( mktemp /usr/local/etc/vpnmanager/.env.XXXXXX )"
 	trap 'rm -f -- "$envTemp"' EXIT
 	{
 		printf "export %s='%s'\n" \
-			SWANMANAGER_ACCOUNTS_STORAGE_PATH /usr/local/etc/swanmanager/accounts \
-			SWANMANAGER_CREDENTIALS_EXPORT_PATH /usr/local/etc/raddb/users \
-			SWANMANAGER_JWT_SECRET "$MVPN_JWT_SECRET" \
-			SWANMANAGER_PROTOCOLS "$protocolNames" \
-			SWANMANAGER_SWAN_VPN_POOL_IPV4 "$MVPN_POOL_IPV4_IKE" \
-			SWANMANAGER_SWAN_VPN_POOL_IPV6 "$MVPN_POOL_IPV6_IKE" \
-			SWANMANAGER_WG_VPN_POOL_IPV4 "$MVPN_POOL_IPV4_WIREGUARD" \
-			SWANMANAGER_WG_VPN_POOL_IPV6 "$MVPN_POOL_IPV6_WIREGUARD" \
-			SWANMANAGER_WG_CONFIG_PATH /usr/local/etc/wireguard/wg0.conf \
-			SWANMANAGER_WG_SERVER_PRIVATE "$( sed -n 's/^PrivateKey = //p' /usr/local/etc/wireguard/wg0.conf )" \
-			SWANMANAGER_WG_SERVER_HOST "$MVPN_NAME" \
-			SWANMANAGER_WG_SERVER_PORT "$MVPN_WIREGUARD_PORT" \
-			SWANMANAGER_OS_CONFIGS_HOOK_COMMAND /usr/local/sbin/mvpn-hook
+			MVPN_ACCOUNTS_STORAGE_PATH /usr/local/etc/vpnmanager/accounts \
+			MVPN_LOCK_FILE_PATH /usr/local/etc/vpnmanager/vpnmanager.lock \
+			MVPN_SWAN_CLUSTER_CONFIG_PATH /usr/local/etc/vpnmanager/swan-cluster.conf \
+			MVPN_OS_RELATED_DIR_PATH /usr/local/etc/vpnmanager/data \
+			MVPN_CREDENTIALS_EXPORT_PATH /usr/local/etc/raddb/users \
+			MVPN_JWKS_PATH /usr/local/etc/vpnmanager/jwks.json \
+			MVPN_CORS_ORIGINS "*" \
+			MVPN_IPSEC_ENABLED "$ipsecEnabled" \
+			MVPN_WG_ENABLED "$wireguardEnabled" \
+			MVPN_AWG_ENABLED "$amneziawgEnabled" \
+			MVPN_OPENVPN_ENABLED "$openvpnEnabled" \
+			MVPN_SWAN_VPN_POOL_IPV4 "$MVPN_POOL_IPV4_IKE" \
+			MVPN_SWAN_VPN_POOL_IPV6 "$MVPN_POOL_IPV6_IKE" \
+			MVPN_WG_VPN_POOL_IPV4 "$MVPN_POOL_IPV4_WIREGUARD" \
+			MVPN_WG_VPN_POOL_IPV6 "$MVPN_POOL_IPV6_WIREGUARD" \
+			MVPN_WG_CONFIG_PATH /usr/local/etc/wireguard/wg0.conf \
+			MVPN_WG_SERVER_PRIVATE "$( sed -n 's/^PrivateKey = //p' /usr/local/etc/wireguard/wg0.conf )" \
+			MVPN_WG_SERVER_HOST "$MVPN_NAME" \
+			MVPN_WG_SERVER_PORT "$MVPN_WIREGUARD_PORT" \
+			MVPN_OS_CONFIGS_HOOK_COMMAND /usr/local/sbin/mvpn-hook
 		[ "$MVPN_AMNEZIAWG" != yes ] || printf "export %s='%s'\n" \
-			SWANMANAGER_AWG_ENABLED true \
-			SWANMANAGER_AWG_CONFIG_PATH /usr/local/etc/amnezia/awg0.conf \
-			SWANMANAGER_AWG_SERVER_PRIVATE "$( sed -n 's/^PrivateKey = //p' /usr/local/etc/amnezia/awg0.conf )" \
-			SWANMANAGER_AWG_SERVER_HOST "$MVPN_NAME" \
-			SWANMANAGER_AWG_SERVER_PORT "$MVPN_AMNEZIAWG_PORT" \
-			SWANMANAGER_AWG_VPN_POOL_IPV4 "$MVPN_POOL_IPV4_AMNEZIAWG" \
-			SWANMANAGER_AWG_VPN_POOL_IPV6 "$MVPN_POOL_IPV6_AMNEZIAWG" \
-			SWANMANAGER_AWG_JC "$MVPN_AMNEZIAWG_JC" \
-			SWANMANAGER_AWG_JMIN "$MVPN_AMNEZIAWG_JMIN" \
-			SWANMANAGER_AWG_JMAX "$MVPN_AMNEZIAWG_JMAX" \
-			SWANMANAGER_AWG_S1 "$MVPN_AMNEZIAWG_S1" \
-			SWANMANAGER_AWG_S2 "$MVPN_AMNEZIAWG_S2" \
-			SWANMANAGER_AWG_H1 "$MVPN_AMNEZIAWG_H1" \
-			SWANMANAGER_AWG_H2 "$MVPN_AMNEZIAWG_H2" \
-			SWANMANAGER_AWG_H3 "$MVPN_AMNEZIAWG_H3" \
-			SWANMANAGER_AWG_H4 "$MVPN_AMNEZIAWG_H4"
+			MVPN_AWG_CONFIG_PATH /usr/local/etc/amnezia/awg0.conf \
+			MVPN_AWG_SERVER_PRIVATE "$( sed -n 's/^PrivateKey = //p' /usr/local/etc/amnezia/awg0.conf )" \
+			MVPN_AWG_SERVER_HOST "$MVPN_NAME" \
+			MVPN_AWG_SERVER_PORT "$MVPN_AMNEZIAWG_PORT" \
+			MVPN_AWG_VPN_POOL_IPV4 "$MVPN_POOL_IPV4_AMNEZIAWG" \
+			MVPN_AWG_VPN_POOL_IPV6 "$MVPN_POOL_IPV6_AMNEZIAWG" \
+			MVPN_AWG_JC "$MVPN_AMNEZIAWG_JC" \
+			MVPN_AWG_JMIN "$MVPN_AMNEZIAWG_JMIN" \
+			MVPN_AWG_JMAX "$MVPN_AMNEZIAWG_JMAX" \
+			MVPN_AWG_S1 "$MVPN_AMNEZIAWG_S1" \
+			MVPN_AWG_S2 "$MVPN_AMNEZIAWG_S2" \
+			MVPN_AWG_H1 "$MVPN_AMNEZIAWG_H1" \
+			MVPN_AWG_H2 "$MVPN_AMNEZIAWG_H2" \
+			MVPN_AWG_H3 "$MVPN_AMNEZIAWG_H3" \
+			MVPN_AWG_H4 "$MVPN_AMNEZIAWG_H4"
 	} > "$envTemp"
 	# rc reads the file as shell, and the commands of the application read it with dotenv. Both read a value in single quotes the same where it holds no quote and no backslash
 	quoteChar=$'\047'
 	! grep -q -v "^export [A-Z0-9_]*=$quoteChar[^$quoteChar\\\\]*$quoteChar\$" "$envTemp" || { echo "ERROR: a value of the service environment holds a quote or a backslash, which its two readers read differently" >&2 ; exit 1 ; }
-	[ -f /usr/local/etc/swanmanager/.env ] || : > /usr/local/etc/swanmanager/.env
-	chmod 640 /usr/local/etc/swanmanager/.env
-	chgrp mvpn /usr/local/etc/swanmanager/.env
-	cat "$envTemp" > /usr/local/etc/swanmanager/.env
+	[ -f /usr/local/etc/vpnmanager/.env ] || : > /usr/local/etc/vpnmanager/.env
+	chmod 640 /usr/local/etc/vpnmanager/.env
+	chgrp mvpn /usr/local/etc/vpnmanager/.env
+	cat "$envTemp" > /usr/local/etc/vpnmanager/.env
 )
 
 # the application writes the peers into the tunnel confs the feature made for root alone
@@ -81,4 +95,4 @@ if [ "$MVPN_AMNEZIAWG" = yes ] ; then
 	chmod 660 /usr/local/etc/amnezia/awg0.conf
 fi
 
-sysrc swanmanager_enable=YES
+sysrc vpnmanager_enable=YES

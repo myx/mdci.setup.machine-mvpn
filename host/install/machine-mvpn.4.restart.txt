@@ -4,7 +4,7 @@
 service radiusd restart
 ! service tincd enabled 2> /dev/null || service tincd restart
 
-/usr/local/sbin/swanmanager-upgrade
+/usr/local/sbin/vpnmanager-upgrade
 
 # a service that keeps the output of the deploy session open holds the session: its output goes to /dev/null
 if [ "$MVPN_IKEV2" = yes ] || [ "$MVPN_IKEV1" = yes ] ; then

@@ -79,7 +79,7 @@
 #   produced no rows at all (e.g. `wan` absent, or a genuinely empty
 #   window).
 set -eu
-ACCOUNTS_DIR=/usr/local/etc/swanmanager/accounts
+ACCOUNTS_DIR=/usr/local/etc/vpnmanager/accounts
 IFACES=$(ifconfig -l)
 CAPTURE_SECS="${1:-20}"
 

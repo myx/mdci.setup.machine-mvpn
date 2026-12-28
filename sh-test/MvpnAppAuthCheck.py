@@ -1,0 +1,85 @@
+"""The portal keys come from a file the instance gives, and no key stands in the code.
+
+Run by MvpnAppAuthCheck.test.sh from data/vpnmanager-app, with a Python that holds
+the packages of the application. It takes no argument and prints one line a row, ok or FAIL,
+then the count of failed rows, which is also its exit status.
+
+Every row runs against the stand-in host buildHost() made: its JWKS file holds one ES256
+key, and its private half signs the tokens the check offers.
+"""
+
+import asyncio
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import MvpnAppRig
+
+hostRig = MvpnAppRig.buildHost()
+checkOut = sys.stdout
+sys.stdout = open(os.devnull, "w")
+
+failCount = 0
+
+
+def checkRow(rowTitle, rowHolds):
+    global failCount
+    print(("ok   " if rowHolds else "FAIL ") + rowTitle, file=checkOut)
+    failCount += 0 if rowHolds else 1
+
+
+from ecdsa import SigningKey, NIST256p
+from jose import jwt
+
+from vpnmanager.domain.authoriztion_provider import authorize
+
+PAYLOAD = {"username": "alice", "is_admin": False, "role": "manager", "state": None}
+
+
+def tokenFrom(signingKey, kid=None):
+    headers = {"kid": kid} if kid else None
+    return jwt.encode(PAYLOAD, signingKey.to_pem(), algorithm="ES256", headers=headers)
+
+
+def authorizeToken(token):
+    """The payload the manager accepts, or the name of what refused it."""
+    try:
+        return asyncio.new_event_loop().run_until_complete(authorize(token))
+    except Exception as refusal:
+        return type(refusal).__name__
+
+
+instanceKey = SigningKey.from_string(bytes.fromhex(MvpnAppRig.INSTANCE_PRIVATE_HEX), curve=NIST256p)
+answer = authorizeToken(tokenFrom(instanceKey, MvpnAppRig.INSTANCE_KID))
+checkRow("a token signed by a key in the instance file is accepted with its payload",
+         getattr(answer, "username", None) == "alice" and answer.role == "manager")
+otherKey = SigningKey.from_string(bytes.fromhex("02" * 32), curve=NIST256p)
+checkRow("a token signed by a key outside the instance file is refused",
+         authorizeToken(tokenFrom(otherKey, "other-kid")) == "AuthFailed")
+checkRow("a token whose kid names no key in the instance file is refused",
+         authorizeToken(tokenFrom(instanceKey, "absent-kid")) == "AuthFailed")
+checkRow("a token with no kid in its header is refused",
+         authorizeToken(tokenFrom(instanceKey)) == "AuthFailed")
+checkRow("a token signed with a shared secret is refused",
+         authorizeToken(jwt.encode(PAYLOAD, "some-shared-secret", algorithm="HS256")) == "AuthFailed")
+
+with open("vpnmanager/domain/authoriztion_provider.py") as providerFile:
+    providerText = providerFile.read()
+checkRow("the code holds no public key and no shared secret",
+         "BEGIN PUBLIC KEY" not in providerText and "JWT_SECRET" not in providerText
+         and "HS256" not in providerText and "create_token" not in providerText)
+
+childEnv = {key: value for key, value in os.environ.items() if key != "MVPN_JWKS_PATH"}
+start = subprocess.run([sys.executable, "-c", "import vpnmanager.domain.authoriztion_provider"],
+                       env=childEnv, capture_output=True, text=True)
+checkRow("a start with no instance key file setting stops and names the setting",
+         start.returncode != 0 and "MVPN_JWKS_PATH" in start.stderr)
+childEnv["MVPN_JWKS_PATH"] = os.path.join(hostRig.rootPath, "data", "absent.json")
+start = subprocess.run([sys.executable, "-c", "import vpnmanager.domain.authoriztion_provider"],
+                       env=childEnv, capture_output=True, text=True)
+checkRow("a start whose instance key file is missing stops and names the file",
+         start.returncode != 0 and "absent.json" in start.stderr)
+
+print(str(failCount) + " failed", file=checkOut)
+sys.exit(1 if failCount else 0)

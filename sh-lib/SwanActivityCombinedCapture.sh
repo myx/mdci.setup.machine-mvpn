@@ -42,7 +42,7 @@ trap 'rm -rf "$_swanCombinedWorkDir"' EXIT
 # ============================================================
 (
 set -eu
-ACCOUNTS_DIR=/usr/local/etc/swanmanager/accounts
+ACCOUNTS_DIR=/usr/local/etc/vpnmanager/accounts
 IFACES=$(ifconfig -l)
 NOW=$(date +%s)
 # A WG/AWG peer is only "seen this probe" if its own latest-handshake
@@ -212,7 +212,7 @@ _swanDaemonPid=$!
 # ============================================================
 (
 set -eu
-ACCOUNTS_DIR=/usr/local/etc/swanmanager/accounts
+ACCOUNTS_DIR=/usr/local/etc/vpnmanager/accounts
 IFACES=$(ifconfig -l)
 CAPTURE_SECS="${1:-20}"
 

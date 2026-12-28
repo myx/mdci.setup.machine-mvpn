@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -e
 
-logger "Swanmanager hook running..."
+logger "Vpnmanager hook running..."
 
 #############################
-# /usr/local/etc/swanmanager/data/myself.txt
+# /usr/local/etc/vpnmanager/data/myself.txt
 # swan.tbd9.xyz 10.255.0.13 fc10:ffff::13 10.12.0.0/14 2a02:290:2:623:1100::/78 123...456
-IFS=' ' read MY_HOSTNAME MY_IPv4 MY_IPv6 MY_SUBNET_V4 MY_SUBNET_V6 MY_PUBKEY < /usr/local/etc/swanmanager/data/myself.txt
+IFS=' ' read MY_HOSTNAME MY_IPv4 MY_IPv6 MY_SUBNET_V4 MY_SUBNET_V6 MY_PUBKEY < /usr/local/etc/vpnmanager/data/myself.txt
 MY_FILENAME=`echo $MY_HOSTNAME | sed -E 's/\.|-/_/g'`
 
 cat <<EOF > /usr/local/etc/tinc/swanmesh/tinc.conf
@@ -46,7 +46,7 @@ EOF
 chmod 754 /usr/local/etc/tinc/swanmesh/tinc-*
 
 #############################
-# /usr/local/etc/swanmanager/data/neighbours.txt
+# /usr/local/etc/vpnmanager/data/neighbours.txt
 # swan.ndm9.xyz 10.255.0.11 fc10:ffff::11 10.4.0.0/14 2a01:4f8:fff0:7b:1100::/78 123...456
 while IFS=" " read -r NB_HOSTNAME NB_IPv4 NB_IPv6 NB_SUBNET_V4 NB_SUBNET_V6 NB_PUBKEY
 do
@@ -66,27 +66,27 @@ echo "ConnectTo = $NB_FILENAME" >> /usr/local/etc/tinc/swanmesh/tinc.conf
 
 echo "route add $NB_SUBNET_V4 $NB_IPv4" >> /usr/local/etc/tinc/swanmesh/tinc-up
 
-done < /usr/local/etc/swanmanager/data/neighbours.txt
+done < /usr/local/etc/vpnmanager/data/neighbours.txt
 
 #############################
-# /usr/local/etc/swanmanager/data/ip4-rules.txt
+# /usr/local/etc/vpnmanager/data/ip4-rules.txt
 # 10.5.35.x 10.1.1.12 # swan.ndm9.net 0170-mac123
 ipfw -qf table swan4 flush || true
 while IFS=" " read -r src dst comment
 do
 ipfw -qf table swan4 add $src $dst
-done < /usr/local/etc/swanmanager/data/ip4-rules.txt
+done < /usr/local/etc/vpnmanager/data/ip4-rules.txt
 
 #############################
-# /usr/local/etc/swanmanager/data/ip6-rules.txt
+# /usr/local/etc/vpnmanager/data/ip6-rules.txt
 # 2a02:290:2:623:1100:1b00:0:y fc10:1::12 # swan.ndm9.net 0170-mac123
 ipfw -qf table swan6 flush || true
 while IFS=" " read -r src dst comment
 do
 ipfw -qf table swan6 add $src $dst
-done < /usr/local/etc/swanmanager/data/ip6-rules.txt
+done < /usr/local/etc/vpnmanager/data/ip6-rules.txt
 
-logger "Swanmanager hook: generator done, restarting services..."
+logger "Vpnmanager hook: generator done, restarting services..."
 
 set +e
 set -x

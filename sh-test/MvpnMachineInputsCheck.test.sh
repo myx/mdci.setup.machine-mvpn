@@ -5,7 +5,9 @@
 # three: named in a loud guard of a fragment of the machine or of the feature,
 # which runs first, defined with a value in either project.inf, or listed here
 # as one that may be empty, with the reason. A name between two @ is a
-# placeholder of a template file and no input.
+# placeholder of a template file and no input. A name the fragment writes as a
+# setting is no input, so a read is a name the fragment expands with $ or
+# loops over in a for list.
 # A loud guard is a for list at the start of a line, a test of the form
 # [ -n "${NAME:-}" ] || { echo "ERROR, or a case over "${NAME:-}".
 
@@ -34,7 +36,7 @@ guardedNames=" $( {
 	sed -n 's/^case "\${\(MVPN_[A-Z0-9_]*\):-}" in$/\1/p' "$featureRoot"/host/install/feature-mvpn.*.txt "$machineRoot"/host/install/machine-mvpn.*.txt
 } | tr '\n' ' ' )"
 definedNames=" $( sed -n 's/^.*context-variable:\(MVPN_[A-Z0-9_]*\):define:.*$/\1/p' "$featureRoot/project.inf" "$machineRoot/project.inf" | tr '\n' ' ' )"
-readNames="$( cat "$machineRoot"/host/install/machine-mvpn.*.txt | sed 's/@MVPN_[A-Z0-9_]*@//g' | grep -o 'MVPN_[A-Z0-9_]*' | sort -u )"
+readNames="$( LC_ALL=C awk -f "$machineRoot/sh-test/MvpnMachineInputsNames.awk" "$machineRoot"/host/install/machine-mvpn.*.txt | LC_ALL=C sort -u )"
 
 check "the fragments read some names, and some are guarded and some defined" '[ -n "$readNames" ] && [ "$guardedNames" != " " ] && [ "$definedNames" != " " ]'
 for inputName in $readNames ; do

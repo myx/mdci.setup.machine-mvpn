@@ -1,0 +1,34 @@
+#!/bin/sh
+#
+# PROVIDE: vpnmanager
+# REQUIRE: LOGIN DAEMON FILESYSTEMS
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="vpnmanager"
+rcvar="vpnmanager_enable"
+
+load_rc_config $name
+
+vpnmanager_chdir="/usr/local/vpnmanager"
+vpnmanager_enable="${vpnmanager_enable:-"NO"}"
+
+vpnmanager_user="${vpnmanager_user:-"root"}"
+vpnmanager_group="${vpnmanager_group:-"wheel"}"
+vpnmanager_command="/usr/local/vpnmanager_venv/bin/python"
+
+pidfile="/usr/local/vpnmanager/.daemon.pid"
+
+export HOME="/usr/local/vpnmanager"
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:
+
+command="/usr/sbin/daemon"
+command_args="-P ${pidfile} -r -f -S -T vpnmanager ${vpnmanager_command} -m uvicorn vpnmanager.api.api:app --uds /tmp/vpnmanager.uvicorn.sock"
+
+required_files="${vpnmanager_command}"
+
+start_precmd="touch $pidfile ; chown ${vpnmanager_user} $pidfile ; chmod 644 $pidfile"
+stop_postcmd="echo vpnmanager daemon service is stopped. ; sleep 1 ; echo vpnmanager daemon post-stop sleep done."
+
+run_rc_command "$1"

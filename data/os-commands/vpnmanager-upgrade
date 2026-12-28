@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -ex
+
+export APP_DIR=/usr/local/vpnmanager
+export APP_SRC="/usr/local/mdci-files/vpnmanager-app"
+
+# The application source ships inside this project and is deployed to
+# APP_SRC by the project's own deploy-sync-files line. No clone, no token:
+# this copy of the code is ours and lives in the project tree.
+test -d "$APP_SRC/vpnmanager" || { echo "ERROR: no application source at $APP_SRC" >&2 ; exit 1 ; }
+
+mkdir -p $APP_DIR
+
+rsync -rltOoDv --delete --chmod=ug+rwX \
+--exclude '.*' \
+"$APP_SRC/" $APP_DIR/
+
+python3.11 -m venv --clear /usr/local/vpnmanager_venv # --system-site-packages # when it enabled - if pip finds any conflicts, it will try and fail to uninstall system packages, and we do not really want to mix system and venv packages anyway, but it is also possible to fix pip with --force-reinstall option
+source /usr/local/vpnmanager_venv/bin/activate
+/usr/local/vpnmanager_venv/bin/python3 -m pip install --upgrade pip
+pip cache purge
+pip install -r /usr/local/vpnmanager/requirements.txt
+deactivate
+
+chown -R mvpn:mvpn $APP_DIR
+chmod -R g+rx $APP_DIR
+chown -R "mvpn" /usr/local/etc/vpnmanager
+
+service vpnmanager restart

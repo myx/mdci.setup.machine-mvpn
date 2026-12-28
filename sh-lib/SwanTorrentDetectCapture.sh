@@ -65,7 +65,7 @@
 # account id first (never a bare tunnel IP alone), raw tunnel_ip/node/
 # resolution-method riding along for callers that need the detail behind it.
 set -eu
-ACCOUNTS_DIR=/usr/local/etc/swanmanager/accounts
+ACCOUNTS_DIR=/usr/local/etc/vpnmanager/accounts
 IFACES=$(ifconfig -l)
 WORKDIR=$(mktemp -d)
 trap 'rm -rf "$WORKDIR"' EXIT

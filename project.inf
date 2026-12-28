@@ -35,8 +35,8 @@ Provides: \
 	image-prepare:sync-source-files:.:data/mvpn-raddb:mvpn-raddb \
 	image-install:deploy-sync-files:mvpn-raddb:/usr/local/mdci-files/mvpn-raddb \
 	\
-	image-prepare:sync-source-files:.:data/swanmanager-app:swanmanager-app \
-	image-install:deploy-sync-files:swanmanager-app:/usr/local/mdci-files/swanmanager-app \
+	image-prepare:sync-source-files:.:data/vpnmanager-app:vpnmanager-app \
+	image-install:deploy-sync-files:vpnmanager-app:/usr/local/mdci-files/vpnmanager-app \
 
 Declares: \
 	custom-commands-path:sh-scripts \

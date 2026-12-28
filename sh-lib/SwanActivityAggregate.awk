@@ -14,7 +14,7 @@
 #   swan_id transport remote_host remote_port bytes -- per-account
 #     packet-observed tuples (real, but never a valid swan_id is
 #     literally "WAN_EXIT" or "CLIENT_TRAFFIC" -- account ids come from
-#     /usr/local/etc/swanmanager/accounts/*.account.json, never either
+#     /usr/local/etc/vpnmanager/accounts/*.account.json, never either
 #     literal string).
 #   CLIENT_TRAFFIC swan_id protocol rx|tx bytes -- real, per-window,
 #     direction-split per-account bytes tagged by which tunnel

@@ -1,2 +1,0 @@
-SHELL=/bin/sh
-@every_minute mvpn /usr/local/sbin/swanmanager-periodic

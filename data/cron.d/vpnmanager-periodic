@@ -1,0 +1,2 @@
+SHELL=/bin/sh
+@every_minute mvpn /usr/local/sbin/vpnmanager-periodic
