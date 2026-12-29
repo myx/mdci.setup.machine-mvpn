@@ -154,5 +154,38 @@ checkRow("a rebuild carries the blocked login as a rejected entry",
          entryOf("alice-phone").splitlines()[0] == "alice-phone Auth-Type := Reject"
          and "Blocked := True" in entryOf("alice-phone"))
 
+import subprocess
+
+
+def headerOf(loginName):
+    return (entryOf(loginName) or "").partition("\n")[0]
+
+
+unfitSecrets = ('a"b', "a\\b", "a%b", "a\nb", "a\x7fb")
+for unfitNumber, unfitSecret in enumerate(unfitSecrets):
+    CredentialsStorage().write("alice", f"unfit{unfitNumber}", unfitSecret, 20 + unfitNumber)
+unfitNames = [f"alice-unfit{unfitNumber}" for unfitNumber in range(len(unfitSecrets))]
+checkRow("a login whose password cannot stand in the users file is rejected, and the password is not written",
+         all(headerOf(name) == name + " Auth-Type := Reject" and "Cleartext-Password" not in entryOf(name) for name in unfitNames))
+CredentialsStorage().write("alice", "tablet", "secret-7", 2)
+CredentialsStorage().write("alice", "tablet", "secret-8", 2)
+checkRow("it stays rejected through later changes, with no password of the word None",
+         all(headerOf(name) == name + " Auth-Type := Reject" for name in unfitNames)
+         and '"None"' not in open(os.path.join(hostRig.rootPath, "raddb", "users")).read())
+checkRow("its entry keeps the addresses of the login",
+         '      Framed-Ip-Address := "10.20.0.20",' in (entryOf("alice-unfit0") or "").splitlines())
+CredentialsStorage().write("alice", "unfit0", "secret-fit", 20)
+checkRow("a fit password written after it is accepted",
+         headerOf("alice-unfit0") == 'alice-unfit0 Cleartext-Password := "secret-fit"')
+with open(os.path.join(hostRig.rootPath, "raddb", "users"), "a") as usersFile:
+    usersFile.write("alice-bare Auth-Type := Reject\n\n")
+CredentialsStorage().write("alice", "tablet", "secret-9", 2)
+checkRow("a bare rejected entry stays rejected through the next change",
+         headerOf("alice-bare") == "alice-bare Auth-Type := Reject")
+with open(os.path.join(hostRig.rootPath, "raddb", "users"), "rb") as usersFile:
+    rootCheck = subprocess.run(["awk", "-f", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "os-commands", "mvpn-radius-users.awk")],
+                               stdin=usersFile, env=dict(os.environ, LC_ALL="C"))
+checkRow("the root check of the users file takes these entries", rootCheck.returncode == 0)
+
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

@@ -25,7 +25,7 @@ class CredentialsStorage:
         return wrapper
 
     @_rw
-    def write(self, username, slug, secret, offset):
+    def write(self, username, slug, secret, offset, blocked=None):
         if username not in self.users_map:
             self.users_map[username] = defaultdict()
         if slug not in self.users_map[username]:
@@ -38,6 +38,9 @@ class CredentialsStorage:
             )
 
         self.users_map[username][slug].cleartext_password = secret
+        # a blocked login whose entry is gone comes back blocked
+        if blocked:
+            self.users_map[username][slug].blocked = True
 
     @_rw
     def reset(self, username):
@@ -49,17 +52,13 @@ class CredentialsStorage:
 
     @_rw
     def delete(self, username, slug):
-        del self.users_map[username][slug]
+        # gone already is done: a delete is sent again after a later step failed
+        self.users_map[username].pop(slug, None)
 
     def export(self):
         with AtomicOpen(self.export_path, 'w') as f:
             for user in self.users:
-                # FreeRADIUS expands a percent sign, and a quote or a backslash ends the value: such a login is
-                # written as rejected, whoever stored it
-                if re.search(r'["\\%\x00-\x1f\x7f]', user.cleartext_password or ''):
-                    f.write(f'{user.user}-{user.alias} Auth-Type := Reject\n')
-                else:
-                    f.write(user.to_string())
+                f.write(user.to_string())
         # os.system('sudo service radiusd reload')
 
     @property

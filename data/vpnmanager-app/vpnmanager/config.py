@@ -47,6 +47,12 @@ OS_CONFIGS_HOOK_COMMAND = requiredSetting(f"{PREFIX}_OS_CONFIGS_HOOK_COMMAND")
 SWAN_COMMAND = os.environ.get(f"{PREFIX}_SWAN_COMMAND")
 CORS_ORIGINS = [origin.strip() for origin in requiredSetting(f"{PREFIX}_CORS_ORIGINS").split(",")]
 
+# the networks a login never reaches through another node, separated by spaces; a server may have none
+try:
+    DIRECT_NETWORKS = [ip_network(netText) for netText in os.environ.get(f"{PREFIX}_DIRECT_NETWORKS", "").split()]
+except ValueError as formError:
+    raise SystemExit(f"ERROR: {PREFIX}_DIRECT_NETWORKS: {formError}")
+
 # the RADIUS users file, which IPsec and OpenVPN sign in against
 if IPSEC_ENABLED or OVPN_ENABLED:
     CREDENTIALS_EXPORT_PATH = requiredSetting(f"{PREFIX}_CREDENTIALS_EXPORT_PATH")

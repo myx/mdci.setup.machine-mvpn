@@ -1,6 +1,6 @@
 from vpnmanager.util.atomic import AtomicOpen
 import vpnmanager.config
-from vpnmanager.domain.dhcp import get_wg_ipv4_by_offset
+from vpnmanager.domain.dhcp import get_wg_ipv4_by_offset, get_tunnel_networks
 from vpnmanager.domain.wireguard_commands import get_publickey
 
 
@@ -312,7 +312,7 @@ class WGService:
         return wrapper
 
     @_rw
-    def create_peer(self, username, private_key, offset):
+    def create_peer(self, username, private_key, offset, blocked):
         public_key = get_publickey(private_key)
         if not public_key:
             raise ValueError('Public key can\'t be empty!')
@@ -323,11 +323,14 @@ class WGService:
             self.add_peer(public_key, f'#{username}')
             self.add_attr(public_key, 'AllowedIPs', str(get_wg_ipv4_by_offset(offset)) + '/32')
             # self.add_attr(public_key, 'AllowedIPs', str(get_wg_ipv6_by_offset(offset)) + '/128')
+        if blocked:
+            self.disable_peer(public_key)
 
     @_rw
     def delete_peer(self, private_key):
         public_key = get_publickey(private_key)
-        self.del_peer(public_key)
+        if public_key in self.peers:
+            self.del_peer(public_key)
 
     @_rw
     def block_peer(self, private_key):
@@ -375,7 +378,7 @@ class WGService:
             '[Peer]',
             f'PublicKey = {server_public_key}',
             f'Endpoint = {vpnmanager.config.WG_SERVER_HOST}:{vpnmanager.config.WG_SERVER_PORT}',
-            'AllowedIPs = 0.0.0.0/0, ::/0',
+            f'AllowedIPs = {get_tunnel_networks()}',
             'PersistentKeepalive = 30'
         ]
         return '\n'.join(config)

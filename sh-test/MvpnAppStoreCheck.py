@@ -87,9 +87,10 @@ checkRow("writing an existing login replaces its secret, user and exit node",
          and aliceAccounts["alice-phone"]["exit-node"] == "vpnother")
 
 listedRows = accountStore.list_logins("alice")
-checkRow("a list for a user holds the logins they created, with every secret masked",
+checkRow("a list for a user holds the logins they created, each with its password",
          [entry["swan_id"] for entry in listedRows] == ["alice-phone", "alice-tablet"]
-         and [entry["swan_secret"] for entry in listedRows] == ["********", "********"])
+         and [entry["swan_secret"] for entry in listedRows]
+         == [aliceAccounts["alice-phone"]["ike-password"], aliceAccounts["alice-tablet"]["ike-password"]])
 checkRow("a listed login carries its user, creator, slug, exit node and keys",
          listedRows[0]["user_id"] == "bob"
          and listedRows[0]["created_by"] == "alice"
@@ -242,10 +243,19 @@ checkRow("the owner who holds the name still changes their login",
          and radiusHeaders("mary-ann-tablet") == ['Cleartext-Password := "secret-m2"'])
 accountStore.write("zed", "mary-ann", "phone", "secret-9", "vpnhost")
 
-stampsBefore = hostFileStamps()
+def hostFileTexts():
+    texts = []
+    for filePath in (("raddb", "users"), ("wireguard", "wg0.conf"), ("amnezia", "awg0.conf"), ("accounts", "mary-ann.account.json")):
+        with open(os.path.join(hostRig.rootPath, *filePath)) as hostFile:
+            texts.append(hostFile.read())
+    return texts
+
+
+textsBefore, stampsBefore = hostFileTexts(), hostFileStamps()
 accountStore.write("zed", "mary-ann", "phone", "secret-9", "vpnhost")
-checkRow("a write that changes nothing writes no account file and no host file, and runs no hook",
-         hostFileStamps() == stampsBefore)
+checkRow("a write that changes nothing leaves the text of the account and host files, and runs the hook",
+         hostFileTexts() == textsBefore and hostFileStamps()[1] == stampsBefore[1] + 1)
+stampsBefore = hostFileStamps()
 accountStore.write("zed", "mary-ann", "phone", "secret-9", "vpnother")
 checkRow("a write that changes the exit node rebuilds the host files", hostFileStamps()[1] == stampsBefore[1] + 1)
 resultOf(lambda: accountStore.delete("zed", "mary-ann-phone"))
@@ -284,6 +294,285 @@ sudoCount = len(hostRig.sudoCalls())
 accountStore.write("zed", "carla", "other", "changed", "vpnhost")
 checkRow("a change of a blocked login does not put its awg peer back",
          not any(" add " in sudoCall for sudoCall in hostRig.sudoCalls()[sudoCount:]))
+
+import vpnmanager.config
+import vpnmanager.domain.accounts_storage as accountsModule
+
+
+def hookRuns():
+    with open(os.path.join(hostRig.rootPath, "state", "hook.log")) as hookFile:
+        return len(hookFile.readlines())
+
+
+def peerState(service, toolName, loginId):
+    """on, off or none: the peer of the login in the conf of this service."""
+    account = accountStore.read(loginId.split("-")[0])[loginId]
+    service.read_file()
+    try:
+        return "on" if service.get_peer_enabled(f"{toolName}-public-{account[toolName + '-private']}") else "off"
+    except KeyError:
+        return "none"
+
+
+def peerStates(loginId):
+    return peerState(accountsModule.wg_service, "wg", loginId), peerState(accountsModule.awg_service, "awg", loginId)
+
+
+def newLogin(slug):
+    accountStore.write("zed", "gina", slug, "secret-g", "vpnhost")
+    return "gina-" + slug
+
+
+# a login made while AmneziaWG was off holds no awg key
+loginId = newLogin("nokey")
+ginaLogins = accountStore.read("gina")
+del ginaLogins[loginId]["awg-private"]
+accountStore.write_to_file("gina", ginaLogins)
+accountsModule.awg_service.read_file()
+accountsModule.awg_service.reset_all()
+accountsModule.awg_service.write_file()
+accountStore.block("gina", loginId)
+sudoCount = len(hostRig.sudoCalls())
+resultOf(lambda: accountStore.awg_config("gina", loginId))
+checkRow("a blocked login with no awg key gets no enabled peer on request, in the conf or live",
+         peerState(accountsModule.awg_service, "awg", loginId) != "on"
+         and not any(" add " in sudoCall for sudoCall in hostRig.sudoCalls()[sudoCount:]))
+
+loginId = newLogin("lost")
+accountStore.block("gina", loginId)
+lostAccount = accountStore.read("gina")[loginId]
+accountsModule.wg_service.delete_peer(lostAccount["wg-private"])
+accountsModule.awg_service.delete_peer(lostAccount["awg-private"])
+accountsModule.raddb_storage.delete("gina", "lost")
+sudoCount = len(hostRig.sudoCalls())
+accountStore.write("zed", "gina", "lost", "secret-h", "vpnhost")
+checkRow("a change of a blocked login whose wg and awg peers are gone adds no enabled peer",
+         "on" not in peerStates(loginId)
+         and not any(" add " in sudoCall for sudoCall in hostRig.sudoCalls()[sudoCount:]))
+checkRow("a change of a blocked login whose RADIUS entry is gone writes it rejected",
+         radiusHeaders(loginId) == ["Auth-Type := Reject"])
+
+
+def fillPool(slugPrefix):
+    """Writes twenty logins, and gives their offsets, the last answer, and what the refused one left."""
+    offsets, answers = [], []
+    for loginNumber in range(20):
+        slug = f"{slugPrefix}{loginNumber}"
+        answers.append(resultOf(lambda: accountStore.write("zed", "pool", slug, "secret-p", "vpnhost")))
+        if "pool-" + slug in accountStore.read("pool"):
+            offsets.append(accountStore.read("pool")["pool-" + slug]["offset"])
+    return offsets, answers[-1], radiusHeaders(f"pool-{slugPrefix}19")
+
+
+# /28: sixteen addresses, the last the broadcast one, the one before it the server of a tunnel
+# IPv6: an offset is shifted past 32 bits, so a /92 ends with offset 15
+for poolName, prefixLength, topOffset in (("WG_VPN_POOL_IPV4", 28, 13), ("AWG_VPN_POOL_IPV4", 28, 13), ("SWAN_VPN_POOL_IPV4", 28, 14),
+                                          ("WG_VPN_POOL_IPV6", 92, 15), ("AWG_VPN_POOL_IPV6", 92, 15), ("SWAN_VPN_POOL_IPV6", 92, 15)):
+    widePool = getattr(vpnmanager.config, poolName)
+    setattr(vpnmanager.config, poolName, type(widePool)(f"{widePool.network_address}/{prefixLength}"))
+    offsets, lastAnswer, refusedHeaders = fillPool(poolName.split("_")[0].lower())
+    checkRow(f"a full {poolName} refuses the new login and writes nothing of it",
+             bool(offsets) and max(offsets) == topOffset and lastAnswer == "ValueError" and refusedHeaders == [])
+    checkRow(f"a login already in a full {poolName} can still be changed",
+             resultOf(lambda: accountStore.write("zed", "pool", poolName.split("_")[0].lower() + "0", "secret-q", "vpnhost")) is None)
+    for poolLoginId in list(accountStore.read("pool")):
+        accountStore.delete("pool", poolLoginId)
+    setattr(vpnmanager.config, poolName, widePool)
+
+
+widePool = vpnmanager.config.WG_VPN_POOL_IPV6
+vpnmanager.config.WG_VPN_POOL_IPV6 = type(widePool)(f"{widePool.network_address}/96")
+checkRow("an IPv6 pool too narrow for one offset refuses every new login",
+         resultOf(lambda: accountStore.write("zed", "pool", "narrow", "secret-p", "vpnhost")) == "ValueError"
+         and "pool-narrow" not in accountStore.read("pool"))
+vpnmanager.config.WG_VPN_POOL_IPV6 = widePool
+
+
+def accountFiles():
+    return sorted(os.listdir(os.path.join(hostRig.rootPath, "accounts"))), sorted(os.listdir(hostRig.rootPath))
+
+
+filesBefore, runsBefore = accountFiles(), hookRuns()
+unfitNames = ("../escaped", "a/b", "a b", "a+b", "a\nb", "alice\n", "-a", ".a", "_a", "", "\u00e9mile", "x" * 238)
+answers = [resultOf(lambda: accountStore.write("zed", unfitName, "phone", "secret-u", "")) for unfitName in unfitNames]
+checkRow("a token username the file path or the root checks cannot take is refused, and nothing is written",
+         answers == ["ValueError"] * len(unfitNames) and accountFiles() == filesBefore and hookRuns() == runsBefore)
+fitNames = ("John.Doe@example.test", "1a_b-c", "x" * 237)
+checkRow("every name they take is accepted, at 237 characters too",
+         all(resultOf(lambda: accountStore.write("zed", fitName, "phone", "secret-u", "")) is None for fitName in fitNames))
+for fitName in fitNames:
+    resultOf(lambda: accountStore.delete(fitName, fitName + "-phone"))
+
+loginId = newLogin("noradius")
+accountsModule.raddb_storage.delete("gina", "noradius")
+runsBefore, sudoCount = hookRuns(), len(hostRig.sudoCalls())
+answer = resultOf(lambda: accountStore.block("gina", loginId))
+checkRow("a block of a login missing from RADIUS still blocks every other backend, runs the hook and reports",
+         answer == "KeyError" and peerStates(loginId) == ("off", "off") and hookRuns() == runsBefore + 1
+         and any(" remove" in sudoCall for sudoCall in hostRig.sudoCalls()[sudoCount:]))
+runsBefore = hookRuns()
+deletedAccount = accountStore.read("gina")[loginId]
+answer = resultOf(lambda: accountStore.delete("gina", loginId))
+accountsModule.wg_service.read_file()
+accountsModule.awg_service.read_file()
+checkRow("a delete of a login missing from RADIUS removes it from every other backend and runs the hook",
+         answer is None and hookRuns() == runsBefore + 2 and loginId not in accountStore.read("gina")
+         and f"wg-public-{deletedAccount['wg-private']}" not in accountsModule.wg_service.peers
+         and f"awg-public-{deletedAccount['awg-private']}" not in accountsModule.awg_service.peers)
+
+loginId = newLogin("nopeer")
+accountsModule.wg_service.delete_peer(accountStore.read("gina")[loginId]["wg-private"])
+runsBefore = hookRuns()
+answer = resultOf(lambda: accountStore.block("gina", loginId))
+checkRow("a block of a login with no wg peer still blocks RADIUS and awg, runs the hook and reports",
+         answer is not None and peerState(accountsModule.awg_service, "awg", loginId) == "off"
+         and radiusHeaders(loginId) == ["Auth-Type := Reject"] and hookRuns() == runsBefore + 1)
+
+blockedId, droppedId = newLogin("live"), newLogin("live2")
+open(os.path.join(hostRig.rootPath, "state", "sudo-broken"), "w").close()
+runsBefore = hookRuns()
+answer = resultOf(lambda: accountStore.block("gina", blockedId))
+checkRow("a block whose live awg call fails still runs the hook and reports",
+         answer is not None and hookRuns() == runsBefore + 1 and peerStates(blockedId) == ("off", "off"))
+runsBefore = hookRuns()
+answer = resultOf(lambda: accountStore.delete("gina", droppedId))
+checkRow("a delete whose live awg call fails still runs the hook, reports and keeps the login blocked",
+         answer is not None and hookRuns() == runsBefore + 1 and accountStore.read("gina")[droppedId]["blocked"] is True)
+os.remove(os.path.join(hostRig.rootPath, "state", "sudo-broken"))
+
+
+def liveAdds(sudoCount):
+    return [sudoCall for sudoCall in hostRig.sudoCalls()[sudoCount:] if " add " in sudoCall]
+
+
+loginId = newLogin("unradius")
+accountStore.block("gina", loginId)
+accountsModule.raddb_storage.delete("gina", "unradius")
+runsBefore, sudoCount = hookRuns(), len(hostRig.sudoCalls())
+answer = resultOf(lambda: accountStore.unblock("gina", loginId))
+checkRow("an unblock of a login missing from RADIUS writes it there, unblocks every other backend and runs the hook",
+         answer is None and radiusHeaders(loginId) == ['Cleartext-Password := "secret-g"']
+         and peerStates(loginId) == ("on", "on") and hookRuns() == runsBefore + 1 and liveAdds(sudoCount) != [])
+
+loginId = newLogin("unlive")
+accountStore.block("gina", loginId)
+open(os.path.join(hostRig.rootPath, "state", "sudo-broken"), "w").close()
+runsBefore = hookRuns()
+answer = resultOf(lambda: accountStore.unblock("gina", loginId))
+checkRow("an unblock whose live awg call fails runs the hook and reports",
+         answer == "CalledProcessError" and hookRuns() == runsBefore + 1 and radiusHeaders(loginId) == ['Cleartext-Password := "secret-g"'])
+runsBefore = hookRuns()
+answer = resultOf(lambda: newLogin("addlive"))
+checkRow("a create whose live awg call fails reaches every backend, runs the hook and reports",
+         answer == "CalledProcessError" and hookRuns() == runsBefore + 1 and peerStates("gina-addlive") == ("on", "on")
+         and radiusHeaders("gina-addlive") == ['Cleartext-Password := "secret-g"'])
+runsBefore = hookRuns()
+answer = resultOf(lambda: accountStore.write("zed", "gina", "addlive", "secret-i", "vpnhost"))
+checkRow("a change whose live awg call fails reaches every backend, runs the hook and reports",
+         answer == "CalledProcessError" and hookRuns() == runsBefore + 1
+         and radiusHeaders("gina-addlive") == ['Cleartext-Password := "secret-i"'])
+os.remove(os.path.join(hostRig.rootPath, "state", "sudo-broken"))
+
+usersPath = os.path.join(hostRig.rootPath, "raddb", "users")
+with open(usersPath) as usersFile:
+    usersText = usersFile.read()
+with open(usersPath, "w") as usersFile:
+    usersFile.write("unreadable\n")
+runsBefore, sudoCount = hookRuns(), len(hostRig.sudoCalls())
+answer = resultOf(lambda: newLogin("addradius"))
+checkRow("a create whose RADIUS write fails still makes the wg and awg peers, runs the hook and reports",
+         answer == "ValueError" and peerStates("gina-addradius") == ("on", "on") and hookRuns() == runsBefore + 1 and liveAdds(sudoCount) != [])
+resultOf(lambda: accountsModule.wg_service.delete_peer(accountStore.read("gina")["gina-addradius"]["wg-private"]))
+runsBefore = hookRuns()
+answer = resultOf(lambda: accountStore.write("zed", "gina", "addradius", "secret-j", "vpnhost"))
+checkRow("a change whose RADIUS write fails still puts the wg peer back, runs the hook and reports",
+         answer == "ValueError" and peerStates("gina-addradius") == ("on", "on") and hookRuns() == runsBefore + 1)
+with open(usersPath, "w") as usersFile:
+    usersFile.write(usersText)
+
+loginId = newLogin("resend")
+with open(usersPath) as usersFile:
+    usersText = usersFile.read()
+with open(usersPath, "w") as usersFile:
+    usersFile.write("unreadable\n")
+answer = resultOf(lambda: accountStore.write("zed", "gina", "resend", "secret-k", "vpnhost"))
+with open(usersPath, "w") as usersFile:
+    usersFile.write(usersText)
+checkRow("a change whose RADIUS write fails reports, and RADIUS keeps the old secret",
+         answer == "ValueError" and radiusHeaders(loginId) == ['Cleartext-Password := "secret-g"'])
+runsBefore = hookRuns()
+answer = resultOf(lambda: accountStore.write("zed", "gina", "resend", "secret-k", "vpnhost"))
+checkRow("the same change sent again gives RADIUS the saved secret",
+         answer is None and radiusHeaders(loginId) == ['Cleartext-Password := "secret-k"'])
+# the host takes the users file from the hook
+checkRow("and runs the hook after it, though the hook of the failed change succeeded", hookRuns() == runsBefore + 1)
+
+
+def withBrokenRadius(action):
+    """What the action answered while the users file could not be read."""
+    with open(usersPath) as usersFile:
+        keptText = usersFile.read()
+    with open(usersPath, "w") as usersFile:
+        usersFile.write("unreadable\n")
+    answered = resultOf(action)
+    with open(usersPath, "w") as usersFile:
+        usersFile.write(keptText)
+    return answered
+
+
+def keptBlocked(loginId):
+    return accountStore.read("gina").get(loginId, {}).get("blocked") is True
+
+
+def goneEverywhere(loginId, account):
+    accountsModule.wg_service.read_file()
+    accountsModule.awg_service.read_file()
+    return (loginId not in accountStore.read("gina") and radiusHeaders(loginId) == []
+            and f"wg-public-{account['wg-private']}" not in accountsModule.wg_service.peers
+            and f"awg-public-{account['awg-private']}" not in accountsModule.awg_service.peers)
+
+
+loginId = newLogin("redel")
+redelAccount = accountStore.read("gina")[loginId]
+answer = withBrokenRadius(lambda: accountStore.delete("gina", loginId))
+checkRow("a delete whose RADIUS removal fails reports, and keeps the login blocked to send again",
+         answer == "ValueError" and keptBlocked(loginId))
+answer = resultOf(lambda: accountStore.delete("gina", loginId))
+checkRow("the delete sent again removes it from every backend",
+         answer is None and goneEverywhere(loginId, redelAccount))
+
+loginId = newLogin("relive")
+reliveAccount = accountStore.read("gina")[loginId]
+open(os.path.join(hostRig.rootPath, "state", "sudo-broken"), "w").close()
+answer = resultOf(lambda: accountStore.delete("gina", loginId))
+os.remove(os.path.join(hostRig.rootPath, "state", "sudo-broken"))
+checkRow("a delete whose live peer removal fails keeps the login blocked to send again",
+         answer == "CalledProcessError" and keptBlocked(loginId))
+sudoCount = len(hostRig.sudoCalls())
+answer = resultOf(lambda: accountStore.delete("gina", loginId))
+checkRow("and sent again it removes the live peer and the login",
+         answer is None and goneEverywhere(loginId, reliveAccount)
+         and any(" remove " in sudoCall for sudoCall in hostRig.sudoCalls()[sudoCount:]))
+
+loginId = newLogin("rehook")
+rehookAccount = accountStore.read("gina")[loginId]
+hookPath = os.path.join(hostRig.rootPath, "bin", "mvpn-hook")
+with open(hookPath, "w") as hookFile:
+    hookFile.write("#!/bin/sh\nexit 1\n")
+answer = resultOf(lambda: accountStore.delete("gina", loginId))
+with open(hookPath, "w") as hookFile:
+    hookFile.write(MvpnAppRig.HOOK_STANDIN)
+checkRow("a delete whose hook fails keeps the login blocked: the host has not taken the removal",
+         answer == "CalledProcessError" and keptBlocked(loginId))
+answer = resultOf(lambda: accountStore.delete("gina", loginId))
+checkRow("and sent again it removes the login", answer is None and goneEverywhere(loginId, rehookAccount))
+
+loginId = newLogin("resecret")
+answer = withBrokenRadius(lambda: accountStore.write("zed", "gina", "resecret", "secret-r", "vpnhost"))
+resultOf(lambda: accountStore.block("gina", loginId))
+resultOf(lambda: accountStore.unblock("gina", loginId))
+checkRow("an unblock after a failed secret change gives RADIUS the saved secret",
+         answer == "ValueError" and radiusHeaders(loginId) == ['Cleartext-Password := "secret-r"'])
 
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

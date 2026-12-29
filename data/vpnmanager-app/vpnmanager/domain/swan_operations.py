@@ -5,7 +5,7 @@ from typing import List, Union
 import vpnmanager.config
 from vpnmanager.domain import openvpn_service
 from vpnmanager.domain.accounts_storage import AccountsStorage
-from vpnmanager.domain.authorization_provider import AuthFailed
+from vpnmanager.domain.authorization_errors import AuthFailed
 from vpnmanager.domain.swan_command import SwanCommandSession
 from vpnmanager.schemas import SwanList, SwanDrop, SwanUpdate, SwanCreate
 from vpnmanager.schemas.auth import AuthPayload
@@ -162,11 +162,9 @@ async def handle_swan_operations(
             raise AuthFailed()
         current_user.state = 'observer' if operation == 'swan_set_observer' else None
 
-    if current_user.role == 'manager':
-        if operation == "swan_create":
-            _handle_write(user_id=details.user_id, created_by=current_user.username, slug=details.slug, secret=details.secret, exit_node=details.exit_node)
-        elif operation == "swan_update":
-            _handle_write(user_id=details.user_id, created_by=current_user.username, slug=details.slug, secret=details.secret, exit_node=details.exit_node)
+    if current_user.role == 'manager' and operation in ("swan_create", "swan_update"):
+        login_limits = {'allow-lan': details.allow_lan, 'allow-internet': details.allow_internet, 'allow-nodes': details.allow_nodes}
+        _handle_write(user_id=details.user_id, created_by=current_user.username, slug=details.slug, secret=details.secret, exit_node=details.exit_node, login_limits=login_limits)
 
     if operation == 'swan_list_all' or current_user.state == 'observer':
         if current_user.is_admin is True:
@@ -189,8 +187,8 @@ def _handle_list_all():
     return storage.list_logins()
 
 
-def _handle_write(user_id: str, created_by: str, slug: str, secret: str, exit_node: str):
-    storage.write(user_id, created_by, slug, secret, exit_node)
+def _handle_write(user_id: str, created_by: str, slug: str, secret: str, exit_node: str, login_limits: dict):
+    storage.write(user_id, created_by, slug, secret, exit_node, login_limits)
 
 
 def _handle_delete(username, swan_id, is_admin=False):

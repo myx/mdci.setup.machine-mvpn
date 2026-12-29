@@ -22,8 +22,9 @@ check() {
 	fi
 }
 
-# a machine with no entry nodes behind it has no transit pool, and a detector with no Slack token reports nowhere
-mayBeEmpty="MVPN_AMNEZIAWG_TRANSIT_POOLS MVPN_DETECTOR_SLACK_TOKEN MVPN_DETECTOR_SLACK_CHANNEL"
+# a machine with no entry nodes behind it has no transit pool, a server with no network of its own has no direct
+# network, and a detector with no Slack token reports nowhere
+mayBeEmpty="MVPN_AMNEZIAWG_TRANSIT_POOLS MVPN_DIRECT_NETWORKS MVPN_DETECTOR_SLACK_TOKEN MVPN_DETECTOR_SLACK_CHANNEL"
 
 guardedNames=" $( {
 	sed -n 's/^for [A-Za-z]* in \(.*\) ; do$/\1/p' "$featureRoot"/host/install/feature-mvpn.*.txt "$machineRoot"/host/install/machine-mvpn.*.txt | tr ' ' '\n' | sed 's/:.*$//'

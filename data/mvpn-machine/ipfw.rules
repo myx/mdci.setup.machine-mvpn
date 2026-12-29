@@ -18,6 +18,23 @@ ${fwcmd} table swan6 create type addr valtype ipv6
 ${fwcmd} add 100 allow all from any to any via lo0
 ${fwcmd} add 110 reass all from any to any in
 
+# 120 what a login may not reach: the manager names the limited login addresses and the other nodes
+for limitTable in mvpnDirect mvpnNodes mvpnNoLan mvpnNoInternet mvpnNoNodes mvpnPrivate ; do
+	${fwcmd} table "$limitTable" create type addr
+done
+for privateNet in 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10 ; do
+	${fwcmd} table mvpnPrivate add "$privateNet"
+done
+# what the manager wrote last, so a limit holds from boot
+[ ! -f /usr/local/etc/mvpn/limits.rows ] || while read -r limitTable limitAddress ; do
+	${fwcmd} table "$limitTable" add "$limitAddress"
+done < /usr/local/etc/mvpn/limits.rows
+${fwcmd} add 120 deny ip from 'table(mvpnNoNodes)' to 'table(mvpnNodes)'
+# the other nodes hold private addresses, and are no part of the LAN
+${fwcmd} add 121 skipto 130 ip from any to 'table(mvpnNodes)'
+${fwcmd} add 122 deny ip from 'table(mvpnNoLan)' to 'table(mvpnPrivate)'
+${fwcmd} add 123 deny ip from 'table(mvpnNoInternet)' to not 'table(mvpnPrivate)'
+
 # 200 private networks on the uplink, except 10.0.0.0/8 as a source: IKE clients arrive there after decryption
 ${fwcmd} add 201 deny all from 100.64.0.0/10 to any via "$mvpnWanInterface"
 ${fwcmd} add 202 deny all from 172.16.0.0/12 to any via "$mvpnWanInterface"
@@ -41,6 +58,10 @@ ${fwcmd} add 270 tcp-setmss 1380 tcp from any to any
 
 # 300 IPv6
 ${fwcmd} add 300 allow ip6 from any to any via "$mvpnWanInterface"
+
+# 349 what a login with an exit node sends to a direct network leaves from this server
+${fwcmd} add 349 skipto 400 ip4 from 'table(swan4)' to 'table(mvpnDirect)' out
+${fwcmd} add 349 skipto 400 ip6 from 'table(swan6)' to 'table(mvpnDirect)' out
 
 # 350 forwards the application keeps in the two tables
 ${fwcmd} add 350 fwd tablearg ip4 from 'table(swan4)' to any out

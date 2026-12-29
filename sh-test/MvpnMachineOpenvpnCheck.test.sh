@@ -119,7 +119,7 @@ done
 check "with a control file the check answers later, in that file" 'printf "%s\n" alice-phone secret > "$checkRoot/auth.in" && { env -i PATH="$checkRoot/bin:$PATH" auth_control_file="$checkRoot/control" sh "$checkRoot/auth.sh" "$checkRoot/auth.in" ; [ $? = 2 ] ; } && { waitCount=0 ; while [ ! -s "$checkRoot/control" ] && [ $waitCount -lt 50 ] ; do sleep 0.1 ; waitCount=$(( waitCount + 1 )) ; done ; [ "$( < "$checkRoot/control" )" = 1 ] ; }'
 
 # the application, detector and restart fragments
-appWords="$vpnWords MVPN_JWKS=portal-keys-1 MVPN_IKEV2=no MVPN_IKEV1=no MVPN_WIREGUARD=no MVPN_AMNEZIAWG=no MVPN_SSTP=no"
+appWords="$vpnWords MVPN_JWKS=portal-keys-1 MVPN_IKEV2=no MVPN_WIREGUARD=no MVPN_AMNEZIAWG=no MVPN_SSTP=no"
 mkdir -p "$checkRoot/etc/raddb" "$checkRoot/etc/wireguard" "$vpnDir/pki" "$vpnDir/run" "$vpnDir/ccd-udp" "$vpnDir/ccd-tcp"
 : > "$checkRoot/etc/raddb/users"
 : > "$checkRoot/etc/wireguard/wg0.conf"
@@ -131,7 +131,7 @@ restartCalls() {
 	printf '%s\n' '#!/bin/sh' ':' > "$checkRoot/bin/vpnmanager-upgrade"
 	chmod +x "$checkRoot/bin/vpnmanager-upgrade"
 	: > "$checkRoot/calls.log"
-	env -i PATH="$checkRoot/bin:$PATH" MVPN_IKEV2=no MVPN_IKEV1=no MVPN_WIREGUARD=no MVPN_AMNEZIAWG=no MVPN_OPENVPN="$1" bash -e "$checkRoot/restart.sh"
+	env -i PATH="$checkRoot/bin:$PATH" MVPN_IKEV2=no MVPN_WIREGUARD=no MVPN_AMNEZIAWG=no MVPN_OPENVPN="$1" bash -e "$checkRoot/restart.sh"
 }
 check "a running firewall with no OpenVPN rule is loaded again" 'rm -f "$checkRoot/rule-loaded" && restartCalls yes && grep -q -x "service ipfw restart" "$checkRoot/calls.log"'
 check "and one that has the rule is left alone" ': > "$checkRoot/rule-loaded" && restartCalls yes && ! grep -q "service ipfw" "$checkRoot/calls.log"'
@@ -146,9 +146,10 @@ offHost() {
 	runFragment 1.openvpn $vpnWords
 	printf '%s\n' 'alice-phone Cleartext-Password := "x"' > "$checkRoot/etc/raddb/users"
 }
-check "switched off, both instances are disabled, stopped and out of monit and the firewall" 'offHost && runFragment 1.openvpn MVPN_OPENVPN=no MVPN_IKEV2=no MVPN_IKEV1=no && grep -q -x "sysrc openvpn_enable=NO openvpn_tcp_enable=NO" "$checkRoot/calls.log" && grep -q -x "service openvpn onestop" "$checkRoot/calls.log" && grep -q -x "service openvpn_tcp onestop" "$checkRoot/calls.log" && grep -q -x "ipfw -q delete 313 314 509 510 698 699" "$checkRoot/calls.log" && [ ! -e "$checkRoot/etc/monitrc-mvpn-openvpn.conf" ] && [ ! -e "$checkRoot/etc/mvpn/openvpn.conf" ] && [ ! -e "$vpnDir/radius.secret" ] && [ ! -e "$checkRoot/etc/rc.d/openvpn_tcp" ]'
+check "switched off, both instances are disabled, stopped and out of monit and the firewall" 'offHost && runFragment 1.openvpn MVPN_OPENVPN=no MVPN_IKEV2=no && grep -q -x "sysrc openvpn_enable=NO openvpn_tcp_enable=NO" "$checkRoot/calls.log" && grep -q -x "service openvpn onestop" "$checkRoot/calls.log" && grep -q -x "service openvpn_tcp onestop" "$checkRoot/calls.log" && grep -q -x "ipfw -q delete 313 314 509 510 698 699" "$checkRoot/calls.log" && [ ! -e "$checkRoot/etc/monitrc-mvpn-openvpn.conf" ] && [ ! -e "$checkRoot/etc/mvpn/openvpn.conf" ] && [ ! -e "$vpnDir/radius.secret" ] && [ ! -e "$checkRoot/etc/rc.d/openvpn_tcp" ]'
 check "with IPsec off too, the RADIUS users file is emptied, and the CA is kept" '[ ! -s "$checkRoot/etc/raddb/users" ] && [ -s "$vpnDir/pki/ca.key" ]'
-check "with IPsec on, the users file is left to the manager" 'offHost && runFragment 1.openvpn MVPN_OPENVPN=no MVPN_IKEV2=yes MVPN_IKEV1=no && [ -s "$checkRoot/etc/raddb/users" ]'
+check "with IPsec on, the users file is left to the manager" 'offHost && runFragment 1.openvpn MVPN_OPENVPN=no MVPN_IKEV2=yes && [ -s "$checkRoot/etc/raddb/users" ]'
+check "a leftover MVPN_IKEV1=yes does not count as IPsec on" 'offHost && runFragment 1.openvpn MVPN_OPENVPN=no MVPN_IKEV2=no MVPN_IKEV1=yes && [ ! -s "$checkRoot/etc/raddb/users" ]'
 
 # the detector copies what the pools of both instances send
 newHost

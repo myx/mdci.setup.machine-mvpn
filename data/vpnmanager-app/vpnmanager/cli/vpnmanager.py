@@ -1,7 +1,9 @@
 import json
 import logging
 import os
+import secrets
 import sys
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 from os import scandir
 
@@ -24,6 +26,54 @@ logger = logging.getLogger()
 @click.group()
 def vpnmanager():
     pass
+
+
+@vpnmanager.command()
+@click.argument('user')
+@click.argument('device')
+@click.option('--exit', 'exit_node', help='the mesh node the login leaves to the Internet through')
+@click.option('--password-stdin', is_flag=True, help='take the password from the first input line, and do not print it')
+def login(user, device, exit_node, password_stdin):
+    """Makes the login <user>-<device>, or resets its password, and prints what its device needs."""
+    import vpnmanager.config
+    from vpnmanager.domain.os_config_service import OsConfigService
+    from vpnmanager.schemas.swan import SwanCreate
+
+    login_id = f'{user}-{device}'
+    password = sys.stdin.readline().rstrip('\n') if password_stdin else secrets.token_urlsafe(24)
+    storage = AccountsStorage()
+    try:
+        SwanCreate(kind='swan_create', user_id=user, slug=device, secret=password, exit_node=exit_node)
+        if exit_node is not None:
+            os_config = OsConfigService()
+            mesh_nodes = []
+            if os.path.exists(vpnmanager.config.SWAN_CLUSTER_CONFIG_PATH):
+                with redirect_stdout(sys.stderr):
+                    os_config.read_cluster_config()
+                mesh_nodes = [*os_config.get_tinc_hosts(), os_config._hostname]
+            if exit_node not in mesh_nodes:
+                raise ValueError(f'{exit_node} is no node of the mesh of this node')
+        stored = storage.read(user).get(login_id, {})
+        # stdout is for what the user of the command gets
+        with redirect_stdout(sys.stderr):
+            storage.write(stored.get('user-id') or user, user, device, password, exit_node or stored.get('exit-node'))
+    except ValueError as refusal:
+        raise SystemExit(f'ERROR: {refusal}')
+
+    print(f'login: {login_id}')
+    if not password_stdin:
+        print(f'password: {password}')
+    if storage.read(user)[login_id]['blocked']:
+        print('the login is blocked, and stays blocked')
+        return
+    if vpnmanager.config.IPSEC_ENABLED:
+        print(f'IKEv2: the user name {login_id}, with the password of the login')
+    for protocol_name, protocol_on, profile_call in (('WireGuard', vpnmanager.config.WG_ENABLED, storage.wg_config),
+                                                     ('AmneziaWG', vpnmanager.config.AWG_ENABLED, storage.awg_config),
+                                                     ('OpenVPN', vpnmanager.config.OVPN_ENABLED, storage.ovpn_config)):
+        if protocol_on:
+            print(f'--- {protocol_name} profile ---')
+            print(profile_call(user, login_id).rstrip('\n'))
 
 
 @vpnmanager.command()

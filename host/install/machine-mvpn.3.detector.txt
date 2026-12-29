@@ -16,7 +16,7 @@ cat "$MDCI_FILES_PATH/mvpn-machine/bt.rules" > /usr/local/etc/suricata/rules/bt.
 
 # suricata watches the pool of each protocol that is on
 homeNet=""
-[ "$MVPN_IKEV2" != yes ] && [ "$MVPN_IKEV1" != yes ] || homeNet="$MVPN_POOL_IPV4_IKE"
+[ "$MVPN_IKEV2" != yes ] || homeNet="$MVPN_POOL_IPV4_IKE"
 [ "$MVPN_WIREGUARD" != yes ] || homeNet="${homeNet:+$homeNet, }$MVPN_POOL_IPV4_WIREGUARD"
 [ "$MVPN_AMNEZIAWG" != yes ] || homeNet="${homeNet:+$homeNet, }$MVPN_POOL_IPV4_AMNEZIAWG"
 [ "$MVPN_OPENVPN" != yes ] || homeNet="${homeNet:+$homeNet, }$MVPN_POOL_IPV4_OPENVPN_UDP, $MVPN_POOL_IPV4_OPENVPN_TCP"

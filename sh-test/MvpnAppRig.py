@@ -72,6 +72,7 @@ esac
 SUDO_STANDIN = """#!/bin/sh
 # Stand-in for sudo: records the arguments and runs nothing.
 echo "$*" >> "$MVPN_RIG_STATE/sudo.log"
+[ ! -f "$MVPN_RIG_STATE/sudo-broken" ] || exit 1
 """
 
 HOOK_STANDIN = """#!/bin/sh

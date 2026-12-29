@@ -41,7 +41,7 @@ done
 
 # one switch for each backend of the application, set from the protocol switches of the instance project
 ipsecEnabled=false
-if [ "$MVPN_IKEV2" = yes ] || [ "$MVPN_IKEV1" = yes ] ; then ipsecEnabled=true ; fi
+if [ "$MVPN_IKEV2" = yes ] ; then ipsecEnabled=true ; fi
 wireguardEnabled=false
 if [ "$MVPN_WIREGUARD" = yes ] ; then wireguardEnabled=true ; fi
 amneziawgEnabled=false
@@ -63,6 +63,7 @@ if [ "$MVPN_OPENVPN" = yes ] ; then openvpnEnabled=true ; fi
 			MVPN_CREDENTIALS_EXPORT_PATH /usr/local/etc/vpnmanager/radius.users \
 			MVPN_JWKS_PATH /usr/local/etc/vpnmanager/jwks.json \
 			MVPN_CORS_ORIGINS "*" \
+			MVPN_DIRECT_NETWORKS "${MVPN_DIRECT_NETWORKS:-}" \
 			MVPN_IPSEC_ENABLED "$ipsecEnabled" \
 			MVPN_WG_ENABLED "$wireguardEnabled" \
 			MVPN_AWG_ENABLED "$amneziawgEnabled" \

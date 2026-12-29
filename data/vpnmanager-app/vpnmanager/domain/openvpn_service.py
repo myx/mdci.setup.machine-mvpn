@@ -104,6 +104,8 @@ def client_profile():
     with open(vpnmanager.config.OVPN_TLS_CRYPT_PATH) as file:
         tls_crypt = file.read()
     host = vpnmanager.config.OVPN_SERVER_HOST
+    # the direct networks keep the client's own gateway
+    direct_routes = "".join(f"route {direct_net.network_address} {direct_net.netmask} net_gateway\n" for direct_net in vpnmanager.config.DIRECT_NETWORKS if direct_net.version == 4)
     return ("client\n"
             "dev tun\n"
             f"remote {host} {vpnmanager.config.OVPN_UDP_PORT} udp\n"
@@ -116,5 +118,6 @@ def client_profile():
             "remote-cert-tls server\n"
             "auth-user-pass\n"
             "verb 3\n"
+            f"{direct_routes}"
             f"<ca>\n{authority}</ca>\n"
             f"<tls-crypt>\n{tls_crypt}</tls-crypt>\n")

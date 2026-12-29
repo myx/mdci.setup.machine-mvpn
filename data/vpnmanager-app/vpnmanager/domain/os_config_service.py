@@ -15,6 +15,7 @@ class OsConfigService:
     _instance = None
     _hostname = socket.gethostname()
     _cluster_config_dict = None
+    _cluster_clients = {}
     _cluster_config_last_read = 0
     _last_generated_filepath = os.path.join(config.OS_RELATED_DIR_PATH, 'last-generated.txt')
 
@@ -29,7 +30,9 @@ class OsConfigService:
     def read_cluster_config(self):
         if self._cluster_config_dict is None or getmtime(config.SWAN_CLUSTER_CONFIG_PATH) > self._cluster_config_last_read:
             with AtomicOpen(config.SWAN_CLUSTER_CONFIG_PATH, 'r') as file:
-                self._cluster_config_dict = json.load(file).get('tinc') or {}
+                cluster_config = json.load(file)
+            self._cluster_config_dict = cluster_config.get('tinc') or {}
+            self._cluster_clients = cluster_config.get('clients') or {}
             self._cluster_config_last_read = getmtime(config.SWAN_CLUSTER_CONFIG_PATH)
             print('Read cluster config')
 
@@ -54,12 +57,14 @@ class OsConfigService:
         if (curr_host_conf := (self._cluster_config_dict or {}).get(self._hostname)) is None:
             print(f'Myself {self._hostname} is in no mesh: no mesh files and no exit rules')
         else:
-            logins = list(self._all_logins())
+            # an exit node carries a login's Internet through another node, so it takes both settings
+            logins = [login for login in self._all_logins() if login.get('allow-internet') is not False and login.get('allow-nodes') is not False]
             self._generate_myself_config(curr_host_conf)
             self._generate_neighbours_configs()
 
         self._generate_ip4_rules(logins)
         self._generate_ip6_rules(logins)
+        self._generate_limit_rules()
 
         subprocess.run(config.OS_CONFIGS_HOOK_COMMAND, shell=True, check=True)
 
@@ -141,6 +146,40 @@ class OsConfigService:
         with AtomicOpen(os.path.join(config.OS_RELATED_DIR_PATH, 'ip6-rules.txt'), 'w') as file:
             file.writelines(line + '\n' for line in lines)
         print('Write to', os.path.join(config.OS_RELATED_DIR_PATH, 'ip6-rules.txt'))
+
+    def _generate_limit_rules(self):
+        """The addresses of each limited login and those of the other nodes, a row each for a firewall table."""
+        # the direct networks: a login with an exit node reaches these from this node
+        rows = {f'mvpnDirect {direct}' for direct in config.DIRECT_NETWORKS}
+        for hostname, host in (self._cluster_config_dict or {}).items():
+            if hostname != self._hostname:
+                rows.update(f'mvpnNodes {host[name]}' for name in ('ip', 'ip6', 'subnet', 'subnet6') if host.get(name))
+        for client in self._cluster_clients.values():
+            if client['via'] != self._hostname:
+                rows.update(f'mvpnNodes {client[name]}' for name in ('ip', 'ip6') if client.get(name))
+
+        # limited in every mesh or in none: these rows do not wait for this server's own entry
+        for login in self._all_logins():
+            denied_tables = [table_name for setting_name, table_name in
+                             (('allow-lan', 'mvpnNoLan'), ('allow-internet', 'mvpnNoInternet'), ('allow-nodes', 'mvpnNoNodes'))
+                             if login.get(setting_name) is False]
+            if not denied_tables:
+                continue
+            addresses = []
+            if config.IPSEC_ENABLED:
+                addresses += [get_ipv4_by_offset(login['offset']), get_ipv6_by_offset(login['offset'])]
+            if config.WG_ENABLED:
+                addresses += [get_wg_ipv4_by_offset(login['offset']), get_wg_ipv6_by_offset(login['offset'])]
+            if config.AWG_ENABLED:
+                addresses += [get_awg_ipv4_by_offset(login['offset']), get_awg_ipv6_by_offset(login['offset'])]
+            if config.OVPN_ENABLED:
+                for address_pair in openvpn_service.login_addresses(login['offset']):
+                    addresses += address_pair
+            rows.update(f'{table_name} {address}' for table_name in denied_tables for address in addresses)
+
+        with AtomicOpen(os.path.join(config.OS_RELATED_DIR_PATH, 'limit-rules.txt'), 'w') as file:
+            file.writelines(row + '\n' for row in sorted(rows))
+        print('Write to', os.path.join(config.OS_RELATED_DIR_PATH, 'limit-rules.txt'))
 
     @staticmethod
     def _all_logins():

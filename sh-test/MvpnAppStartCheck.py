@@ -125,5 +125,70 @@ except subprocess.CalledProcessError:
     lockHeld = False
 checkRow("the start holds the change lock while the hook writes the tunnel confs", lockHeld)
 
+from starlette.websockets import WebSocketDisconnect, WebSocketState
+from vpnmanager.schemas.auth import AuthPayload
+
+
+class SocketStandIn:
+    """One socket of the portal: it sends an auth message a name, then lets two rounds of pushes pass and leaves."""
+
+    def __init__(self, userNames):
+        self.application_state = self.client_state = WebSocketState.CONNECTED
+        self.userNames, self.sentAnswers, self.heldSleeps, self.roundAnswers = list(userNames), [], [], []
+
+    async def accept(self):
+        pass
+
+    async def receive_json(self):
+        if self.userNames:
+            return {"kind": "auth", "token": self.userNames.pop(0)}
+        for _ in range(2):
+            await self.settle()
+            sentCount = len(self.sentAnswers)
+            await self.passRound()
+            self.roundAnswers.append([answer["username"] for answer in self.sentAnswers[sentCount:]])
+        self.client_state = WebSocketState.DISCONNECTED
+        raise WebSocketDisconnect()
+
+    async def passRound(self):
+        heldSleeps, self.heldSleeps = self.heldSleeps, []
+        for heldSleep in heldSleeps:
+            if not heldSleep.done():
+                heldSleep.set_result(None)
+        await self.settle()
+
+    async def settle(self):
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    async def send_json(self, answer):
+        self.sentAnswers.append(answer)
+
+
+async def tokenUser(token):
+    return AuthPayload(username=token, is_admin=False, role=None, state=None)
+
+
+async def serveSocket(socketStandIn):
+    async def heldSleep(seconds):
+        socketStandIn.heldSleeps.append(asyncio.get_running_loop().create_future())
+        await socketStandIn.heldSleeps[-1]
+
+    apiModule.sleep = heldSleep
+    await apiModule.websocket_endpoint(socketStandIn)
+    sentCount = len(socketStandIn.sentAnswers)
+    await socketStandIn.passRound()
+    return len(socketStandIn.sentAnswers) - sentCount
+
+
+apiModule.authorize = tokenUser
+socketStandIn = SocketStandIn(["alice", "alice", "alice"])
+pushesAfterLeave = asyncio.new_event_loop().run_until_complete(serveSocket(socketStandIn))
+checkRow("repeated auth messages on one socket keep one push loop", socketStandIn.roundAnswers == [["alice"], ["alice"]])
+checkRow("a socket that left is pushed nothing more", pushesAfterLeave == 0)
+socketStandIn = SocketStandIn(["alice", "bob"])
+asyncio.new_event_loop().run_until_complete(serveSocket(socketStandIn))
+checkRow("a second sign-in on one socket moves the pushes to that user", socketStandIn.roundAnswers == [["bob"], ["bob"]])
+
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

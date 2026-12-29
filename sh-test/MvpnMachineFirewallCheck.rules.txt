@@ -1,6 +1,10 @@
 ipfw -q -f flush
 ipfw -q add 100 allow all from any to any via lo0
 ipfw -q add 110 reass all from any to any in
+ipfw -q add 120 deny ip from table(mvpnNoNodes) to table(mvpnNodes)
+ipfw -q add 121 skipto 130 ip from any to table(mvpnNodes)
+ipfw -q add 122 deny ip from table(mvpnNoLan) to table(mvpnPrivate)
+ipfw -q add 123 deny ip from table(mvpnNoInternet) to not table(mvpnPrivate)
 ipfw -q add 201 deny all from 100.64.0.0/10 to any via wan
 ipfw -q add 202 deny all from 172.16.0.0/12 to any via wan
 ipfw -q add 203 deny all from 169.254.0.0/16 to any via wan
@@ -12,6 +16,7 @@ ipfw -q add 212 deny all from any to 172.16.0.0/12 via wan
 ipfw -q add 213 deny all from any to 169.254.0.0/16 via wan
 ipfw -q add 214 deny all from any to 192.0.2.0/24 via wan
 ipfw -q add 215 deny all from any to 192.168.0.0/16 via wan
+ipfw -q add 230 skipto 232 ip from 10.0.0.0/16 to any in recv wan ipsec
 ipfw -q add 250 deny tcp from any to any 137,138,139,445
 ipfw -q add 251 deny udp from any to any 137,138,139,445
 ipfw -q add 270 tcp-setmss 1380 tcp from any to any
@@ -20,6 +25,8 @@ ipfw -q add 310 allow ip6 from any to fd00::/80
 ipfw -q add 311 allow ip6 from any to fd00:1::/80
 ipfw -q add 312 allow ip6 from any to fd00:2::/80
 ipfw -q add 348 count ip from 10.2.0.0/16 to any out // swan-awg-total-traffic
+ipfw -q add 349 skipto 400 ip4 from table(swan4) to table(mvpnDirect) out
+ipfw -q add 349 skipto 400 ip6 from table(swan6) to table(mvpnDirect) out
 ipfw -q add 350 fwd tablearg ip4 from table(swan4) to any out
 ipfw -q add 360 fwd tablearg ip6 from table(swan6) to any out
 ipfw -q add 400 nat 1 ip from any to any in recv wan
@@ -43,6 +50,19 @@ ipfw -q add 705 skipto 900 ip from 10.9.0.0/16 to any via wan keep-state // swan
 ipfw -q add 900 nat 1 ip from any to any out via wan
 ipfw -q add 901 allow ip from any to any
 ipfw -q nat 1 config log if wan same_ports unreg_only reset
+ipfw -q table mvpnDirect create type addr
+ipfw -q table mvpnNoInternet create type addr
+ipfw -q table mvpnNoLan create type addr
+ipfw -q table mvpnNoNodes create type addr
+ipfw -q table mvpnNodes create type addr
+ipfw -q table mvpnPrivate add 10.0.0.0/8
+ipfw -q table mvpnPrivate add 100.64.0.0/10
+ipfw -q table mvpnPrivate add 169.254.0.0/16
+ipfw -q table mvpnPrivate add 172.16.0.0/12
+ipfw -q table mvpnPrivate add 192.168.0.0/16
+ipfw -q table mvpnPrivate add fc00::/7
+ipfw -q table mvpnPrivate add fe80::/10
+ipfw -q table mvpnPrivate create type addr
 ipfw -q table swan4 create type addr valtype ipv4
 ipfw -q table swan6 create type addr valtype ipv6
 ipfw disable one_pass

@@ -90,20 +90,21 @@ checkRow("a person with no manager role cannot change a login",
          and accountStore.read("alice")["alice-phone"]["ike-password"] == "secret-1b")
 
 answer = askRequest("alice", False, None, SwanList(kind="swan_list"))
-checkRow("a list holds the logins the person created, with every secret masked",
+checkRow("a list holds the logins the person created, each with its password",
          listedIds(answer) == ["alice-phone", "alice-tablet", "alice-watch"]
-         and all(row.swan_secret == "********" for row in answer.slugs))
+         and {row.swan_id: row.swan_secret for row in answer.slugs}
+         == {"alice-phone": "secret-1b", "alice-tablet": "secret-2", "alice-watch": "secret-4"})
 answer = askRequest("carol", False, None, SwanList(kind="swan_list"))
-checkRow("a list for the user named on a login holds it, with its secret masked",
+checkRow("a list for the user named on a login holds it, with its password",
          listedIds(answer) == ["alice-phone"]
-         and answer.slugs[0].swan_secret == "********")
+         and answer.slugs[0].swan_secret == "secret-1b")
 answer = askRequest("bob", False, None, SwanList(kind="swan_list"))
 checkRow("a list for a person who is both owner and user holds both kinds of login",
          listedIds(answer) == ["alice-tablet", "bob-laptop"])
 answer = askRequest("erin", False, None, SwanList(kind="swan_list"))
-checkRow("a list for a plain user holds the login made for them, with its secret masked",
+checkRow("a list for a plain user holds the login made for them, with its password",
          listedIds(answer) == ["alice-watch"]
-         and answer.slugs[0].swan_secret == "********")
+         and answer.slugs[0].swan_secret == "secret-4")
 checkRow("a list for a name that owns no login and is on no login is empty",
          listedIds(askRequest("frank", False, None, SwanList(kind="swan_list"))) == [])
 
@@ -113,11 +114,20 @@ checkRow("an administrator's list all holds every login with every secret masked
          and all(row.swan_secret == "********" for row in answer.slugs))
 checkRow("a list all by a person with no administrator right is refused",
          askRequest("alice", False, None, SwanListAll(kind="swan_list_all")) == "AuthFailed")
-checkRow("in observer state a plain list answers every login for an administrator",
-         listedIds(askRequest("frank", True, None, SwanList(kind="swan_list"), state="observer"))
-         == ["alice-phone", "alice-tablet", "alice-watch", "bob-laptop"])
+answer = askRequest("frank", True, None, SwanList(kind="swan_list"), state="observer")
+checkRow("in observer state a plain list answers every login for an administrator, with every secret masked",
+         listedIds(answer) == ["alice-phone", "alice-tablet", "alice-watch", "bob-laptop"]
+         and all(row.swan_secret == "********" for row in answer.slugs))
 checkRow("in observer state a plain list by a person with no administrator right is refused",
          askRequest("alice", False, None, SwanList(kind="swan_list"), state="observer") == "AuthFailed")
+
+storedLogins = list(accountStore.all_logins())
+checkRow("no list gives a person the password of a login they neither created nor are named on",
+         all({row.swan_id: row.swan_secret for row in askRequest(who, False, None, SwanList(kind="swan_list")).slugs}
+             == {login["id"]: login["ike-password"] for login in storedLogins if who in (login["user-id"], login["created-by"])}
+             and {row.swan_secret for row in askRequest(who, True, None, SwanListAll(kind="swan_list_all")).slugs} == {"********"}
+             and {row.swan_secret for row in askRequest(who, True, None, SwanList(kind="swan_list"), state="observer").slugs} == {"********"}
+             for who in ("alice", "bob", "carol", "dave", "erin", "frank")))
 
 checkRow("a person with no administrator right cannot turn observer state on",
          askRequest("alice", False, None, SwanSetObserver(kind="swan_set_observer")) == "AuthFailed")
@@ -257,6 +267,74 @@ checkRow("with the wg tool failing a list is still answered, and still carries t
          kindOf(answer) == "swan_state"
          and {row.swan_id: row for row in answer.slugs}["alice-phone"].awg_is_online is True)
 hostRig.breakTool("wg", False)
+
+
+def storedPad():
+    return accountStore.read("alice")["alice-pad"]
+
+
+def radiusHeader():
+    with open(os.path.join(hostRig.rootPath, "raddb", "users")) as usersFile:
+        return [line for line in usersFile.read().splitlines() if line.startswith("alice-pad ")]
+
+
+padBlock = SwanBlockLogout(kind="swan_block_logout", id="alice-pad")
+padUnblock = SwanUnBlock(kind="swan_unblock", id="alice-pad")
+padDrop = SwanDrop(kind="swan_delete", id="alice-pad")
+
+accountStore.write("carol", "alice", "pad", "secret-6", "")
+askRequest("dave", True, None, padBlock)
+checkRow("an administrator's block records who blocked, beside the fields swan reads",
+         storedPad()["blocked"] is True and storedPad().get("blocked-by") == "dave" and storedPad().get("blocked-by-admin") is True
+         and storedPad()["ike-password"] == "secret-6" and storedPad()["blocked-at"] is None)
+for who, what in (("alice", "the owner"), ("carol", "the user named on it")):
+    checkRow(what + " is refused the unblock of a login an administrator blocked, and it stays blocked",
+             askRequest(who, False, "manager", padUnblock) == "AuthFailed"
+             and storedPad()["blocked"] is True
+             and radiusHeader() == ["alice-pad Auth-Type := Reject"])
+    checkRow(what + " is refused the delete of a login an administrator blocked, and it stays",
+             askRequest(who, False, "manager", padDrop) == "AuthFailed"
+             and "alice-pad" in accountStore.read("alice"))
+askRequest("carol", False, None, padBlock)
+checkRow("a second block by its user does not take an administrator's block over",
+         storedPad().get("blocked-by") == "dave" and askRequest("carol", False, None, padUnblock) == "AuthFailed")
+askRequest("alice", False, "manager", SwanUpdate(kind="swan_update", user_id="carol", slug="pad", secret="secret-6b", exit_node=""))
+checkRow("a change of an administrator's blocked login lifts no block",
+         storedPad()["blocked"] is True and storedPad().get("blocked-by-admin") is True
+         and radiusHeader() == ["alice-pad Auth-Type := Reject"])
+checkRow("an administrator unblocks what an administrator blocked, and the record goes",
+         kindOf(askRequest("erin", True, None, padUnblock)) == "swan_state"
+         and storedPad()["blocked"] is None and "blocked-by" not in storedPad() and "blocked-by-admin" not in storedPad())
+
+askRequest("carol", False, None, padBlock)
+checkRow("a user's own block records them, as no administrator",
+         storedPad().get("blocked-by") == "carol" and storedPad().get("blocked-by-admin") is False)
+checkRow("a block a user set on their own login stays theirs to lift",
+         kindOf(askRequest("carol", False, None, padUnblock)) == "swan_state" and storedPad()["blocked"] is None)
+askRequest("carol", False, None, padBlock)
+askRequest("dave", True, None, padBlock)
+checkRow("an administrator's block over a user's block is an administrator's",
+         storedPad().get("blocked-by-admin") is True and askRequest("carol", False, None, padUnblock) == "AuthFailed")
+
+# a blocked login carried over from a swan server holds no record
+carried = accountStore.read("alice")
+carried["alice-pad"].pop("blocked-by", None)
+carried["alice-pad"].pop("blocked-by-admin", None)
+accountStore.write_to_file("alice", carried)
+askRequest("alice", False, None, padBlock)
+checkRow("a carried-over blocked login is an administrator's: its owner is refused the unblock and the delete",
+         askRequest("alice", False, None, padUnblock) == "AuthFailed"
+         and askRequest("alice", False, None, padDrop) == "AuthFailed"
+         and storedPad()["blocked"] is True)
+checkRow("and an administrator unblocks it",
+         kindOf(askRequest("dave", True, None, padUnblock)) == "swan_state" and storedPad()["blocked"] is None)
+askRequest("carol", False, None, padBlock)
+checkRow("a user deletes a login they blocked themselves",
+         kindOf(askRequest("carol", False, None, padDrop)) == "swan_state" and "alice-pad" not in accountStore.read("alice"))
+accountStore.write("carol", "alice", "pad", "secret-7", "")
+askRequest("dave", True, None, padBlock)
+checkRow("an administrator deletes a login an administrator blocked",
+         kindOf(askRequest("dave", True, None, padDrop)) == "swan_state" and "alice-pad" not in accountStore.read("alice"))
 
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

@@ -1,6 +1,6 @@
 #!/bin/sh
-# mvpn-hook-root - the one root step of the manager. stdin gives the exit rules, a row each:
-# swan4|swan6 <source> <destination> [comment]. It reads the files of the manager folder, which root
+# mvpn-hook-root - the one root step of the manager. stdin gives the exit rules and the login limits,
+# a row each: swan4|swan6 <source> <destination> [comment], or <limit table> <address>. It reads the files of the manager folder, which root
 # owns, and writes the tunnel confs and the RADIUS users file from their checked content.
 PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
 export PATH
@@ -12,13 +12,30 @@ logger "Vpnmanager hook running..."
 ruleRows="$( cat )"
 # every word of a row is an argument of ipfw, and only a grep that found nothing odd lets them through
 oddRows=0
-printf '%s\n' "$ruleRows" | LC_ALL=C grep -q -v -E '^((swan4|swan6) [0-9a-fA-F:][0-9a-fA-F.:/]* [0-9a-fA-F:][0-9a-fA-F.:/]*( .*)?)?$' || oddRows=$?
-[ "$oddRows" = 1 ] || { echo "ERROR: mvpn-hook-root: a rule row is not a pair of addresses" >&2 ; exit 1 ; }
+printf '%s\n' "$ruleRows" | LC_ALL=C grep -q -v -E '^((swan4|swan6) [0-9a-fA-F:][0-9a-fA-F.:/]* [0-9a-fA-F:][0-9a-fA-F.:/]*( .*)?|(mvpnDirect|mvpnNodes|mvpnNoLan|mvpnNoInternet|mvpnNoNodes) [0-9a-fA-F:][0-9a-fA-F.:/]*)?$' || oddRows=$?
+[ "$oddRows" = 1 ] || { echo "ERROR: mvpn-hook-root: a rule row is not a pair of addresses, nor a limit of one" >&2 ; exit 1 ; }
+
+# the firewall script reads the limits from here, so they hold from boot, before the service starts
+mkdir -p /usr/local/etc/mvpn
+printf '%s\n' "$ruleRows" | { grep '^mvpn' || [ $? -eq 1 ] ; } > /usr/local/etc/mvpn/limits.rows.new
+mv -f /usr/local/etc/mvpn/limits.rows.new /usr/local/etc/mvpn/limits.rows
 
 ipfw -qf table swan4 flush || true
 ipfw -qf table swan6 flush || true
+# a limit table in use is never empty while it loads: its rows go beside it, and the two are swapped
+for limitTable in mvpnDirect mvpnNodes mvpnNoLan mvpnNoInternet mvpnNoNodes ; do
+	ipfw -q table "$limitTable" create type addr 2> /dev/null || :
+	ipfw -q table "${limitTable}New" create type addr 2> /dev/null || ipfw -qf table "${limitTable}New" flush
+done
 printf '%s\n' "$ruleRows" | while IFS=" " read -r tableName src dst comment ; do
-	[ -z "$tableName" ] || ipfw -qf table "$tableName" add "$src" "$dst"
+	case "$tableName" in
+		(swan*) ipfw -qf table "$tableName" add "$src" "$dst" ;;
+		(mvpn*) ipfw -qf table "${tableName}New" add "$src" ;;
+	esac
+done
+for limitTable in mvpnDirect mvpnNodes mvpnNoLan mvpnNoInternet mvpnNoNodes ; do
+	ipfw -q table "$limitTable" swap "${limitTable}New"
+	ipfw -qf table "${limitTable}New" destroy
 done
 
 logger "Vpnmanager hook: generator done, restarting services..."

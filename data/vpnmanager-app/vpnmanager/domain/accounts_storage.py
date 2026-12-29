@@ -3,12 +3,13 @@ import os
 import subprocess
 import time
 from datetime import datetime, timedelta
+from logging import getLogger
 from os import scandir
 from os.path import getmtime
 
 import vpnmanager.config
 from vpnmanager.domain import openvpn_service
-from vpnmanager.domain.authorization_provider import AuthFailed
+from vpnmanager.domain.authorization_errors import AuthFailed
 from vpnmanager.domain.credentials_storage import CredentialsStorage
 from vpnmanager.domain.os_config_service import OsConfigService
 from vpnmanager.domain.wireguard_commands import generate_privatekey, get_publickey
@@ -23,6 +24,7 @@ raddb_storage = CredentialsStorage()
 wg_service = WGService()
 awg_service = AWGService()
 os_config_service = OsConfigService()
+logger = getLogger()
 
 
 class AccountsStorage:
@@ -68,7 +70,7 @@ class AccountsStorage:
             'slug': x['id'][len(x['created-by']) + 1:],
             'swan_id': x['id'],
             "exit_node": x.get('exit-node'),
-            'swan_secret': '*' * 8,
+            'swan_secret': x['ike-password'] if username else '*' * 8,
             'wg_public': get_publickey(x['wg-private']) if vpnmanager.config.WG_ENABLED and x.get('wg-private') else None,
             'awg_public': awg_get_publickey(x['awg-private']) if vpnmanager.config.AWG_ENABLED and x.get('awg-private') else None,
             'blocked': x['blocked'],
@@ -94,7 +96,10 @@ class AccountsStorage:
                         login['created-by'] = file.name[:-len('.account.json')]
                     yield login
 
-    def write(self, user_id, created_by, slug, secret, exit_node):
+    def write(self, user_id, created_by, slug, secret, exit_node, login_limits=None):
+        # the token's username: `.<name>.account.json.new` is 255 bytes at most, and the root checks read it
+        if len(created_by) > 237 or not LOGIN_NAME_PATTERN.fullmatch(created_by):
+            raise ValueError(f"Owner name {created_by!r} cannot be served")
         with accountChangeLock():
             current_user_logins = self.read(created_by)
             key = f'{created_by}-{slug}'
@@ -134,84 +139,119 @@ class AccountsStorage:
                 curr_created_by = current_user_logins[key].get('created-by')
                 if curr_created_by and created_by != curr_created_by:
                     raise AuthFailed
-                stored = current_user_logins[key]
-                if (stored.get('ike-password'), stored.get('user-id'), curr_created_by, stored.get('exit-node')) == (secret, user_id, created_by, exit_node):
-                    # does nothing where the last hook run succeeded, and runs it again where it failed
-                    os_config_service.generate_all_configs()
-                    return
 
+            # applied whole even when unchanged: the account file is saved first, so it shows no backend took it
             current_user_logins[key]['ike-password'] = secret
             current_user_logins[key]['user-id'] = user_id
             current_user_logins[key]['created-by'] = created_by
             current_user_logins[key]['exit-node'] = exit_node
+            # a setting that was not said keeps what is stored, and one never said allows
+            current_user_logins[key].update({name: value for name, value in (login_limits or {}).items() if value is not None})
 
             self.write_to_file(created_by, current_user_logins)
 
             offset = current_user_logins[key]['offset']
-
+            backend_steps = []
             if vpnmanager.config.IPSEC_ENABLED or vpnmanager.config.OVPN_ENABLED:
                 # split at the first hyphen, as the users file is read back
-                raddb_storage.write(*key.split('-', maxsplit=1), secret, offset)
+                backend_steps.append((raddb_storage.write, *key.split('-', maxsplit=1), secret, offset, current_user_logins[key]['blocked']))
             if vpnmanager.config.OVPN_ENABLED:
-                openvpn_service.set_client(key, offset, current_user_logins[key]['blocked'])
+                backend_steps.append((openvpn_service.set_client, key, offset, current_user_logins[key]['blocked']))
             if vpnmanager.config.WG_ENABLED and current_user_logins[key].get('wg-private'):
-                wg_service.create_peer(key, current_user_logins[key]['wg-private'], offset)
+                backend_steps.append((wg_service.create_peer, key, current_user_logins[key]['wg-private'], offset, current_user_logins[key]['blocked']))
             if vpnmanager.config.AWG_ENABLED and current_user_logins[key].get('awg-private'):
-                awg_service.create_peer(key, current_user_logins[key]['awg-private'], offset)
-
-            os_config_service.generate_all_configs()
+                backend_steps.append((awg_service.create_peer, key, current_user_logins[key]['awg-private'], offset, current_user_logins[key]['blocked']))
+            backend_steps.append((os_config_service.generate_all_configs,))
+            self.apply_every_backend(key, backend_steps)
 
     def write_to_file(self, username, account: dict):
         with AtomicOpen(self.account_filepath(username), 'w') as file:
             file.write(json.dumps(account, indent=4))
         os.utime(self.dir_path)
 
+    def apply_every_backend(self, login_id, backend_steps):
+        """Runs every step, those after a failed one too. Logs each failure, and then raises the first."""
+        step_errors = []
+        for step_call, *step_args in backend_steps:
+            try:
+                step_call(*step_args)
+            except Exception as step_error:
+                logger.error('%s: %s failed', login_id, step_call.__qualname__, exc_info=step_error)
+                step_errors.append(step_error)
+        if step_errors:
+            raise step_errors[0]
+
     def delete(self, username, swan_id, is_admin=False):
         with accountChangeLock():
             account_id, accounts = self.read_accounts_and_check_access(username, swan_id, is_admin)
+            # a block is an administrator's unless the account says otherwise, as one carried over says nothing
+            if not is_admin and accounts[swan_id].get('blocked') and accounts[swan_id].get('blocked-by-admin') is not False:
+                raise AuthFailed
             private = accounts[swan_id]['wg-private']
             awg_private = accounts[swan_id].get('awg-private')
+            # kept, blocked, until every backend dropped it: a delete can be sent again, and a start rebuilds it rejected
+            if is_admin or not accounts[swan_id].get('blocked'):
+                accounts[swan_id].update({'blocked-by': username, 'blocked-by-admin': is_admin})
+            accounts[swan_id]['blocked'] = True
+            self.write_to_file(account_id, accounts)
+            backend_steps = []
+            if vpnmanager.config.IPSEC_ENABLED or vpnmanager.config.OVPN_ENABLED:
+                backend_steps.append((raddb_storage.delete, *swan_id.split('-', maxsplit=1)))
+            if vpnmanager.config.OVPN_ENABLED:
+                backend_steps.append((openvpn_service.delete_client, swan_id))
+            if vpnmanager.config.WG_ENABLED and private:
+                backend_steps.append((wg_service.delete_peer, private))
+            if vpnmanager.config.AWG_ENABLED and awg_private:
+                backend_steps.append((awg_service.delete_peer, awg_private))
+            backend_steps.append((os_config_service.generate_all_configs,))
+            self.apply_every_backend(swan_id, backend_steps)
             del accounts[swan_id]
             self.write_to_file(account_id, accounts)
-            if vpnmanager.config.IPSEC_ENABLED or vpnmanager.config.OVPN_ENABLED:
-                raddb_storage.delete(*swan_id.split('-', maxsplit=1))
-            if vpnmanager.config.OVPN_ENABLED:
-                openvpn_service.delete_client(swan_id)
-            if vpnmanager.config.WG_ENABLED and private:
-                wg_service.delete_peer(private)
-            if vpnmanager.config.AWG_ENABLED and awg_private:
-                awg_service.delete_peer(awg_private)
-            os_config_service.generate_all_configs()
+            # the exit rules are made from the account files; forced, as this write and the last hook run may share a time
+            os_config_service.generate_all_configs(at_start=True)
 
     def block(self, username, swan_id, is_admin=False):
         with accountChangeLock():
             account_id, accounts = self.read_accounts_and_check_access(username, swan_id, is_admin)
+            # a block that stands is taken over by an administrator alone
+            if is_admin or not accounts[swan_id].get('blocked'):
+                accounts[swan_id].update({'blocked-by': username, 'blocked-by-admin': is_admin})
             accounts[swan_id]['blocked'] = True
             self.write_to_file(account_id, accounts)
+            backend_steps = []
             if vpnmanager.config.IPSEC_ENABLED or vpnmanager.config.OVPN_ENABLED:
-                raddb_storage.block(*swan_id.split('-', maxsplit=1))
+                backend_steps.append((raddb_storage.block, *swan_id.split('-', maxsplit=1)))
             if vpnmanager.config.OVPN_ENABLED:
-                openvpn_service.set_client(swan_id, accounts[swan_id]['offset'], True)
+                backend_steps.append((openvpn_service.set_client, swan_id, accounts[swan_id]['offset'], True))
             if vpnmanager.config.WG_ENABLED and accounts[swan_id].get('wg-private'):
-                wg_service.block_peer(accounts[swan_id]['wg-private'])
+                backend_steps.append((wg_service.block_peer, accounts[swan_id]['wg-private']))
             if vpnmanager.config.AWG_ENABLED and accounts[swan_id].get('awg-private'):
-                awg_service.block_peer(accounts[swan_id]['awg-private'])
-            os_config_service.generate_all_configs()
+                backend_steps.append((awg_service.block_peer, accounts[swan_id]['awg-private']))
+            backend_steps.append((os_config_service.generate_all_configs,))
+            self.apply_every_backend(swan_id, backend_steps)
 
     def unblock(self, username, swan_id, is_admin=False):
         with accountChangeLock():
             account_id, accounts = self.read_accounts_and_check_access(username, swan_id, is_admin)
+            if not is_admin and accounts[swan_id].get('blocked') and accounts[swan_id].get('blocked-by-admin') is not False:
+                raise AuthFailed
             accounts[swan_id]['blocked'] = None
+            accounts[swan_id].pop('blocked-by', None)
+            accounts[swan_id].pop('blocked-by-admin', None)
             self.write_to_file(account_id, accounts)
+            backend_steps = []
             if vpnmanager.config.IPSEC_ENABLED or vpnmanager.config.OVPN_ENABLED:
-                raddb_storage.unblock(*swan_id.split('-', maxsplit=1))
+                # the saved secret first: a change of it may have failed on RADIUS
+                backend_steps.append((raddb_storage.write, *swan_id.split('-', maxsplit=1), accounts[swan_id].get('ike-password'), accounts[swan_id]['offset']))
+                backend_steps.append((raddb_storage.unblock, *swan_id.split('-', maxsplit=1)))
             if vpnmanager.config.OVPN_ENABLED:
-                openvpn_service.set_client(swan_id, accounts[swan_id]['offset'], None)
+                backend_steps.append((openvpn_service.set_client, swan_id, accounts[swan_id]['offset'], None))
             if vpnmanager.config.WG_ENABLED and accounts[swan_id].get('wg-private'):
-                wg_service.unblock_peer(accounts[swan_id]['wg-private'])
+                backend_steps.append((wg_service.unblock_peer, accounts[swan_id]['wg-private']))
             if vpnmanager.config.AWG_ENABLED and accounts[swan_id].get('awg-private'):
-                awg_service.unblock_peer(accounts[swan_id]['awg-private'])
-            os_config_service.generate_all_configs()
+                backend_steps.append((awg_service.unblock_peer, accounts[swan_id]['awg-private']))
+            backend_steps.append((os_config_service.generate_all_configs,))
+            self.apply_every_backend(swan_id, backend_steps)
 
     def record_login(self, login_id, fields: dict):
         """Writes what a cron command measured on one login, under the change lock. A login that is gone is left alone."""
@@ -253,7 +293,7 @@ class AccountsStorage:
             if not account.get('awg-private'):
                 account['awg-private'] = awg_generate_privatekey()
                 self.write_to_file(account_id, accounts)
-            awg_service.create_peer(swan_id, account['awg-private'], account['offset'])
+            awg_service.create_peer(swan_id, account['awg-private'], account['offset'], account['blocked'])
             return awg_service.get_user_config(account['awg-private'])
 
     def ovpn_config(self, username, swan_id):
@@ -264,10 +304,22 @@ class AccountsStorage:
 
     def get_ip_offset(self):
         offsets = {int(z['offset']) for z in self.all_logins()}
-        for number in range(1, 65500):
+        # an address past its pool fails every later apply. A tunnel pool ends with its server and broadcast
+        # an IPv6 address is (offset << 32) + 1 into its pool: see dhcp
+        top_offset = 65499
+        if vpnmanager.config.WG_ENABLED:
+            top_offset = min(top_offset, vpnmanager.config.WG_VPN_POOL_IPV4.num_addresses - 3,
+                             (vpnmanager.config.WG_VPN_POOL_IPV6.num_addresses - 2) >> 32)
+        if vpnmanager.config.AWG_ENABLED:
+            top_offset = min(top_offset, vpnmanager.config.AWG_VPN_POOL_IPV4.num_addresses - 3,
+                             (vpnmanager.config.AWG_VPN_POOL_IPV6.num_addresses - 2) >> 32)
+        if vpnmanager.config.IPSEC_ENABLED:
+            top_offset = min(top_offset, vpnmanager.config.SWAN_VPN_POOL_IPV4.num_addresses - 2,
+                             (vpnmanager.config.SWAN_VPN_POOL_IPV6.num_addresses - 2) >> 32)
+        for number in range(1, top_offset + 1):
             if number not in offsets:
                 return number
-        raise ValueError("Ip offsets are over")
+        raise ValueError("The address pools are full: no new login can be made")
 
     @staticmethod
     def get_wg_latest_handshake(public_key=None):

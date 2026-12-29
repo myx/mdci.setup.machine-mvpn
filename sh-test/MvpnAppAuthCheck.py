@@ -9,9 +9,13 @@ key, and its private half signs the tokens the check offers.
 """
 
 import asyncio
+import base64
+import importlib
+import json
 import os
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import MvpnAppRig
@@ -93,6 +97,43 @@ for brokenName, brokenText, brokenWord in (
     checkRow("a start whose instance key file " + brokenWord + " stops and says so, with no trace: " + brokenName,
              start.returncode != 0 and brokenName in start.stderr and brokenWord in start.stderr
              and "Traceback" not in start.stderr)
+
+# a machine account: its own key pair, the public half in the instance file under the account's name
+machineName = "mdci@vpnrig"
+machineKey = SigningKey.from_string(bytes.fromhex("03" * 32), curve=NIST256p)
+machinePoint = machineKey.get_verifying_key().to_string()
+jwksPath = os.environ["MVPN_JWKS_PATH"]
+with open(jwksPath) as jwksFile:
+    jwksDoc = json.load(jwksFile)
+jwksDoc["keys"].append({
+    "kty": "EC", "crv": "P-256", "kid": machineName, "use": "sig", "alg": "ES256", "mvpn_account": machineName,
+    "x": base64.urlsafe_b64encode(machinePoint[:32]).rstrip(b"=").decode(),
+    "y": base64.urlsafe_b64encode(machinePoint[32:]).rstrip(b"=").decode(),
+})
+with open(jwksPath, "w") as jwksFile:
+    json.dump(jwksDoc, jwksFile)
+# the keys are read at the start of the service
+authorize = importlib.reload(sys.modules["vpnmanager.domain.authorization_provider"]).authorize
+
+machineClaims = {"username": machineName, "is_admin": False, "role": "manager", "exp": int(time.time()) + 300}
+
+
+def machineToken(claims):
+    return jwt.encode(claims, machineKey.to_pem(), algorithm="ES256", headers={"kid": machineName})
+
+
+answer = authorizeToken(machineToken(machineClaims))
+checkRow("a token of a machine account, signed by its own key in the instance file, is accepted",
+         getattr(answer, "username", None) == machineName and answer.role == "manager" and answer.is_admin is False)
+checkRow("the portal's token is still accepted beside it",
+         getattr(authorizeToken(tokenFrom(instanceKey, MvpnAppRig.INSTANCE_KID)), "username", None) == "alice")
+for refusedName, refusedClaims in (
+        ("another account's name", {**machineClaims, "username": "alice"}),
+        ("the administrator right", {**machineClaims, "is_admin": True}),
+        ("no end of its life", {name: value for name, value in machineClaims.items() if name != "exp"}),
+        ("an end of its life gone by", {**machineClaims, "exp": int(time.time()) - 60})):
+    checkRow("a machine account's token with " + refusedName + " is refused",
+             authorizeToken(machineToken(refusedClaims)) == "AuthFailed")
 
 print(str(failCount) + " failed", file=checkOut)
 sys.exit(1 if failCount else 0)

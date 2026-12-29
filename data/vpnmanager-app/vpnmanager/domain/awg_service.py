@@ -1,7 +1,7 @@
 import subprocess
 import vpnmanager.config
 from vpnmanager.domain.awg_commands import get_publickey as awg_get_publickey
-from vpnmanager.domain.dhcp import get_awg_ipv4_by_offset
+from vpnmanager.domain.dhcp import get_awg_ipv4_by_offset, get_tunnel_networks
 from vpnmanager.domain.wireguard_service import WGService
 
 
@@ -13,7 +13,7 @@ class AWGService(WGService):
     def __init__(self):
         super().__init__(config_path=getattr(vpnmanager.config, 'AWG_CONFIG_PATH', None))
 
-    def create_peer(self, username, private_key, offset):
+    def create_peer(self, username, private_key, offset, blocked):
         self.read_file()
         public_key = awg_get_publickey(private_key)
         if not public_key:
@@ -23,15 +23,18 @@ class AWGService(WGService):
         except KeyError:
             self.add_peer(public_key, f'#{username}')
             self.add_attr(public_key, 'AllowedIPs', str(get_awg_ipv4_by_offset(offset)) + '/32')
+        if blocked:
+            self.disable_peer(public_key)
         self.write_file()
         # awg set would let a blocked login in again
         if self.get_peer_enabled(public_key):
-            subprocess.run(['sudo', AWG_PEER_COMMAND, 'add', public_key, f'{get_awg_ipv4_by_offset(offset)}/32'])
+            subprocess.run(['sudo', AWG_PEER_COMMAND, 'add', public_key, f'{get_awg_ipv4_by_offset(offset)}/32'], check=True)
 
     def delete_peer(self, private_key):
         self.read_file()
         public_key = awg_get_publickey(private_key)
-        self.del_peer(public_key)
+        if public_key in self.peers:
+            self.del_peer(public_key)
         self.write_file()
         subprocess.run(['sudo', AWG_PEER_COMMAND, 'remove', public_key], check=True)
 
@@ -52,7 +55,7 @@ class AWGService(WGService):
             allowed_ips = ','.join(str(ip) for ip in allowed_ips)
         self.write_file()
         if allowed_ips:
-            subprocess.run(['sudo', AWG_PEER_COMMAND, 'add', public_key, allowed_ips])
+            subprocess.run(['sudo', AWG_PEER_COMMAND, 'add', public_key, allowed_ips], check=True)
 
     def fill(self, username, private_key, offset, blocked=None):
         public_key = awg_get_publickey(private_key)
@@ -87,7 +90,7 @@ class AWGService(WGService):
             '[Peer]',
             f'PublicKey = {server_public_key}',
             f'Endpoint = {vpnmanager.config.AWG_SERVER_HOST}:{vpnmanager.config.AWG_SERVER_PORT}',
-            'AllowedIPs = 0.0.0.0/0, ::/0',
+            f'AllowedIPs = {get_tunnel_networks()}',
             'PersistentKeepalive = 30',
         ]
         return '\n'.join(config_lines)

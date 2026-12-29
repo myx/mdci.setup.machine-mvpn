@@ -3,10 +3,13 @@
 # RADIUS goes first: the application reloads it through its hook, and a reload must find a running process
 service radiusd restart
 
+# a firewall loaded by an earlier install holds no rule of the direct networks, or none of the login limits either
+ipfw list 349 > /dev/null 2>&1 || service ipfw restart < /dev/null > /dev/null 2>&1
+
 /usr/local/sbin/vpnmanager-upgrade
 
 # a service that keeps the output of the deploy session open holds the session: its output goes to /dev/null
-if [ "$MVPN_IKEV2" = yes ] || [ "$MVPN_IKEV1" = yes ] ; then
+if [ "$MVPN_IKEV2" = yes ] ; then
 	service strongswan restart > /dev/null 2>&1
 	swanctl --load-all > /dev/null 2>&1
 fi

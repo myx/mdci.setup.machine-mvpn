@@ -23,6 +23,10 @@ class SwanAccount(Request):
     slug: str
     secret: str
     exit_node: Optional[str]
+    # what the node lets the login reach. The portal sends none of the three
+    allow_lan: Optional[bool]
+    allow_internet: Optional[bool]
+    allow_nodes: Optional[bool]
 
     @validator('user_id')
     def plainUser(cls, user_id):
@@ -182,7 +186,12 @@ class User(BaseModel):
 
         used_props = {'user', 'alias'}
 
-        if not self.blocked:
+        # FreeRADIUS expands a percent sign, a quote or backslash ends the value: such a login is rejected
+        unfit_password = self.cleartext_password is None or bool(re.search(r'["\\%\x00-\x1f\x7f]', self.cleartext_password))
+        if unfit_password:
+            used_props.add('cleartext_password')
+
+        if not self.blocked and not unfit_password:
             header = f'{self.user}-{self.alias} Cleartext-Password := "{self.cleartext_password}"'
             used_props.add('cleartext_password')
         else:

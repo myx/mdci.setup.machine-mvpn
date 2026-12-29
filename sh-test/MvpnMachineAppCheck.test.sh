@@ -61,7 +61,7 @@ appReads() {
 	"${MVPN_APP_PYTHON:-python3}" -c 'import dotenv, sys ; print("\n".join(sorted(readName + "=" + readValue for readName, readValue in dotenv.dotenv_values(sys.argv[1]).items())))' "$checkRoot/etc/vpnmanager/.env"
 }
 
-appWords="MVPN_NAME=vpn.example.test MVPN_JWKS=portal-keys-1 MVPN_IKEV2=yes MVPN_IKEV1=no MVPN_WIREGUARD=yes MVPN_AMNEZIAWG=no MVPN_OPENVPN=no MVPN_SSTP=no MVPN_POOL_IPV4_IKE=10.0.0.0/16 MVPN_POOL_IPV6_IKE=fd00::/80 MVPN_WIREGUARD_PORT=40127 MVPN_POOL_IPV4_WIREGUARD=10.1.0.0/16 MVPN_POOL_IPV6_WIREGUARD=fd00:1::/80"
+appWords="MVPN_NAME=vpn.example.test MVPN_JWKS=portal-keys-1 MVPN_IKEV2=yes MVPN_WIREGUARD=yes MVPN_AMNEZIAWG=no MVPN_OPENVPN=no MVPN_SSTP=no MVPN_POOL_IPV4_IKE=10.0.0.0/16 MVPN_POOL_IPV6_IKE=fd00::/80 MVPN_WIREGUARD_PORT=40127 MVPN_POOL_IPV4_WIREGUARD=10.1.0.0/16 MVPN_POOL_IPV6_WIREGUARD=fd00:1::/80"
 amneziawgWords="MVPN_AMNEZIAWG_PORT=40128 MVPN_POOL_IPV4_AMNEZIAWG=10.2.0.0/16 MVPN_POOL_IPV6_AMNEZIAWG=fd00:2::/80 MVPN_AMNEZIAWG_JC=7 MVPN_AMNEZIAWG_JMIN=50 MVPN_AMNEZIAWG_JMAX=1000 MVPN_AMNEZIAWG_S1=86 MVPN_AMNEZIAWG_S2=574 MVPN_AMNEZIAWG_H1=11 MVPN_AMNEZIAWG_H2=22 MVPN_AMNEZIAWG_H3=33 MVPN_AMNEZIAWG_H4=44"
 
 newHost
@@ -73,6 +73,7 @@ check "the service environment holds the names the application reads, the four s
 MVPN_AWG_ENABLED=false
 MVPN_CORS_ORIGINS=*
 MVPN_CREDENTIALS_EXPORT_PATH=$checkRoot/etc/vpnmanager/radius.users
+MVPN_DIRECT_NETWORKS=
 MVPN_IPSEC_ENABLED=true
 MVPN_JWKS_PATH=$checkRoot/etc/vpnmanager/jwks.json
 MVPN_LOCK_FILE_PATH=$checkRoot/etc/vpnmanager/vpnmanager.lock
@@ -90,6 +91,7 @@ MVPN_WG_SERVER_PORT=40127
 MVPN_WG_SERVER_PRIVATE=wg-key
 MVPN_WG_VPN_POOL_IPV4=10.1.0.0/16
 MVPN_WG_VPN_POOL_IPV6=fd00:1::/80" ]'
+check "the direct networks of the instance project reach the service environment as one value" 'runApp $appWords "MVPN_DIRECT_NETWORKS=198.51.100.0/24 2001:db8:5::/48" && [ "$( shellReads | grep "^MVPN_DIRECT_NETWORKS=" )" = "MVPN_DIRECT_NETWORKS=198.51.100.0/24 2001:db8:5::/48" ] && runApp $appWords'
 check "the reader of the application gets the same names and values as the shell" '[ -n "$( appReads )" ] && [ "$( appReads )" = "$( shellReads )" ]'
 check "the environment is closed to others, given to the service group, and no scratch file is left" '[ "$( ls -l "$checkRoot/etc/vpnmanager/.env" | cut -c1-10 )" = "-rw-r-----" ] && grep -q -x "chgrp mvpn $checkRoot/etc/vpnmanager/\.env\.[A-Za-z0-9]*" "$checkRoot/calls.log" && [ "$( ls -A "$checkRoot/etc/vpnmanager" | tr "\n" " " )" = ".env accounts data jwks.json radius.users vpnmanager.lock wg0.peers " ]'
 check "the manager folder is closed to writes of the service: root owns it and only the two folders in it are the service's" '[ "$( ls -ld "$checkRoot/etc/vpnmanager" | cut -c1-10 )" = "drwxr-x---" ] && grep -q -x "chown root:mvpn $checkRoot/etc/vpnmanager" "$checkRoot/calls.log" && grep -q -x "chown -R mvpn $checkRoot/etc/vpnmanager/accounts" "$checkRoot/calls.log" && ! grep -q "chown -R mvpn[^ ]* $checkRoot/etc/vpnmanager$" "$checkRoot/calls.log"'
@@ -133,6 +135,7 @@ check "and the reader of the application gets the same" '[ "$( appReads )" = "$(
 check "the AmneziaWG conf stays closed too, with a peers file for the service group" '[ "$( ls -ld "$checkRoot/etc/amnezia" "$checkRoot/etc/amnezia/awg0.conf" | cut -c1-10 | tr "\n" " " )" = "drwx------ -rw------- " ] && grep -q -x "chgrp mvpn $checkRoot/etc/vpnmanager/awg0.peers" "$checkRoot/calls.log"'
 
 check "a machine with IKE and WireGuard off installs with those two switches off" 'newHost && runApp $( printf "%s\n" $appWords | grep -v "^MVPN_IKEV2=" | grep -v "^MVPN_WIREGUARD=" ) MVPN_IKEV2=no MVPN_WIREGUARD=no && shellReads | grep -q -x "MVPN_IPSEC_ENABLED=false" && shellReads | grep -q -x "MVPN_WG_ENABLED=false"'
+check "a leftover MVPN_IKEV1=yes does not turn IPsec on" 'newHost && runApp $( printf "%s\n" $appWords | grep -v "^MVPN_IKEV2=" ) MVPN_IKEV2=no MVPN_IKEV1=yes && shellReads | grep -q -x "MVPN_IPSEC_ENABLED=false"'
 check "a portal keys value holding quotes and a backslash lands whole in the keys file" 'newHost && runApp $( printf "%s\n" $appWords | grep -v "^MVPN_JWKS=" ) "MVPN_JWKS={\"keys\":[\"a\\b\"]}" && [ "$( < "$checkRoot/etc/vpnmanager/jwks.json" )" = "{\"keys\":[\"a\\b\"]}" ]'
 cp "$checkRoot/etc/vpnmanager/.env" "$checkRoot/kept.env"
 for badName in "it$( printf '\047' )s" 'back\slash' ; do
@@ -154,7 +157,10 @@ mvpn ALL= NOPASSWD: /usr/local/sbin/mvpn-swan" ]'
 check "each command of sudo names a fixed interpreter" '[ "$( head -1 "$machineRoot/data/os-commands/mvpn-hook-root" )" = "#!/bin/sh" ] && [ "$( head -1 "$machineRoot/data/os-commands/mvpn-awg-peer" )" = "#!/bin/sh" ] && [ "$( head -1 "$machineRoot/data/os-commands/mvpn-swan" )" = "#!/usr/local/vpnmanager_venv/bin/python3 -I" ] && grep -q "^PATH=/sbin:" "$machineRoot/data/os-commands/mvpn-hook-root" && grep -q "^PATH=/sbin:" "$machineRoot/data/os-commands/mvpn-awg-peer"'
 check "each capture of the operator tools reads the account folder as the service user" '( for captureFile in "$machineRoot"/sh-lib/Swan*Capture.sh ; do [ "$( grep -c "opendir(my \$dh, \$dir)" "$captureFile" )" = "$( grep -c "getpwnam(\"mvpn\")" "$captureFile" )" ] || exit 1 ; done )'
 
-check "the machine runs the application fragment and installs python and pip" 'grep -q -F "image-install:exec-update-before:host/install/machine-mvpn.2.app.txt" "$machineRoot/project.inf" && grep -q -F "image-install:context-variable:OS_PACKAGES:insert:python311" "$machineRoot/project.inf" && grep -q -F "image-install:context-variable:OS_PACKAGES:insert:py311-pip" "$machineRoot/project.inf"'
+check "the machine runs the application fragment and installs python and pip" 'grep -q -F "image-install:exec-update-before:host/install/machine-mvpn.2.app.txt" "$machineRoot/project.inf" && grep -q -F "image-install:context-variable:OS_PACKAGES:insert:python312" "$machineRoot/project.inf" && grep -q -F "image-install:context-variable:OS_PACKAGES:insert:py312-pip" "$machineRoot/project.inf" && ! grep -q -E "python311|py311" "$machineRoot/project.inf"'
+check "the upgrade builds the environment with the python the machine installs" 'grep -q "^python3\.12 -m venv " "$machineRoot/data/os-commands/vpnmanager-upgrade"'
+# typing-extensions before 4.6 does not load on Python 3.12
+check "the pinned typing-extensions is one that loads on Python 3.12" 'awk -F"==|[.]" "\$1 == \"typing-extensions\" && (\$2 > 4 || (\$2 == 4 && \$3 >= 6)) { pinFits = 1 ; } END { exit ! pinFits ; }" "$machineRoot/data/vpnmanager-app/requirements.txt"'
 check "the machine stages and places the application source" 'grep -q -F "image-prepare:sync-source-files:.:data/vpnmanager-app:vpnmanager-app" "$machineRoot/project.inf" && grep -q -F "image-install:deploy-sync-files:vpnmanager-app:/usr/local/mdci-files/vpnmanager-app" "$machineRoot/project.inf" && [ -f "$machineRoot/data/vpnmanager-app/requirements.txt" ]'
 check "the machine defines no deploy user" '! grep -q "context-variable:MDCI_USER:" "$machineRoot/project.inf"'
 mkdir -p "$checkRoot/hook-bin"
@@ -179,9 +185,10 @@ chmod +x "$checkRoot/hook-bin/awg"
 check "with no WireGuard interface and RADIUS not yet running the hook ends well and touches neither" 'PATH="$checkRoot/hook-bin:$PATH" sh "$checkRoot/mvpn-hook" > "$checkRoot/hook.out" 2>&1 && ! grep -q -E "syncconf|radiusd reload" "$checkRoot/hook-calls.log"'
 printf '%s\n' '#!/bin/sh' '[ "$2" != reload ]' > "$checkRoot/hook-bin/service"
 check "a reload of RADIUS that fails fails the hook" '! PATH="$checkRoot/hook-bin:$PATH" sh "$checkRoot/mvpn-hook" > "$checkRoot/hook.out" 2>&1'
-for badRule in 'swan4 10.0.0.1 10.0.0.2;id' 'swan4 -f 10.0.0.2' 'other 10.0.0.1 10.0.0.2' ; do
+for badRule in 'swan4 10.0.0.1 10.0.0.2;id' 'swan4 -f 10.0.0.2' 'other 10.0.0.1 10.0.0.2' 'mvpnNoLan -f' 'mvpnNoLan 10.0.0.1;id' 'mvpnNoLan 10.0.0.1 10.0.0.2' 'mvpnPrivate 10.0.0.1' ; do
 	check "a rule row that is no pair of addresses loads nothing: $badRule" ': > "$checkRoot/hook-calls.log" && ! echo "$badRule" | PATH="$checkRoot/hook-bin:$PATH" sh "$checkRoot/mvpn-hook-root" > "$checkRoot/hook.out" 2>&1 && ! grep -q ipfw "$checkRoot/hook-calls.log"'
 done
+check "a row of a direct network loads its table, by a swap, and is kept for boot" ': > "$checkRoot/hook-calls.log" && echo "mvpnDirect 198.51.100.0/24" | PATH="$checkRoot/hook-bin:$PATH" sh "$checkRoot/mvpn-hook-root" > "$checkRoot/hook.out" 2>&1 ; grep -q -x "ipfw -qf table mvpnDirectNew add 198.51.100.0/24" "$checkRoot/hook-calls.log" && grep -q -x "ipfw -q table mvpnDirect swap mvpnDirectNew" "$checkRoot/hook-calls.log" && grep -r -q -x "mvpnDirect 198.51.100.0/24" "$checkRoot/hook-etc"'
 # the tunnel confs: root writes them from its own settings and mesh block and from the peers of the manager
 for stubName in service wg awg awg-quick ; do
 	printf '%s\n' '#!/bin/sh' "echo \"$stubName \$*\" >> \"$checkRoot/hook-calls.log\"" > "$checkRoot/hook-bin/$stubName"

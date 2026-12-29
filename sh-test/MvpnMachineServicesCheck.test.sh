@@ -19,6 +19,8 @@ for stubName in sysrc swanctl vpnmanager-upgrade ; do
 	printf '%s\n' '#!/bin/sh' "echo \"$stubName \$*\" >> \"$checkRoot/calls.log\"" > "$checkRoot/bin/$stubName"
 done
 printf '%s\n' '#!/bin/sh' "echo \"service \$*\" >> \"$checkRoot/calls.log\"" > "$checkRoot/bin/service"
+# a loaded firewall holds every rule, until a row takes the rules of the login limits away
+printf '%s\n' '#!/bin/sh' "[ ! -f \"$checkRoot/no-limit-rules\" ] || exit 1" "[ ! -f \"$checkRoot/no-direct-rules\" ] || [ \"\$2\" != 349 ]" > "$checkRoot/bin/ipfw"
 chmod +x "$checkRoot/bin"/*
 failCount=0
 
@@ -49,7 +51,7 @@ check "nginx.conf is the file of the package with the name filled in three place
 check "it keeps the nginx variables and the application socket" 'grep -q -x "      proxy_set_header Host \$http_host;" "$checkRoot/etc/nginx/nginx.conf" && grep -q -x "    server unix:/tmp/vpnmanager.uvicorn.sock;" "$checkRoot/etc/nginx/nginx.conf"'
 check "nginx is enabled and no scratch file is left" 'grep -q -x "service nginx enable" "$checkRoot/calls.log" && [ "$( ls -A "$checkRoot/etc/nginx" )" = nginx.conf ]'
 
-check "the restart with every protocol on ends well" 'runFragment 4.restart MVPN_IKEV2=yes MVPN_IKEV1=no MVPN_WIREGUARD=yes MVPN_AMNEZIAWG=yes'
+check "the restart with every protocol on ends well" 'runFragment 4.restart MVPN_IKEV2=yes MVPN_WIREGUARD=yes MVPN_AMNEZIAWG=yes'
 check "RADIUS restarts before the application, then strongSwan, nginx and the tunnels, and tinc is left to the mesh" '[ "$( < "$checkRoot/calls.log" )" = "service radiusd restart
 vpnmanager-upgrade 
 service strongswan restart
@@ -57,12 +59,19 @@ swanctl --load-all
 service nginx upgrade
 service wireguard restart
 service amnezia restart" ]'
-check "the restart with IKE and AmneziaWG off leaves those services alone" 'runFragment 4.restart MVPN_IKEV2=no MVPN_IKEV1=no MVPN_WIREGUARD=yes MVPN_AMNEZIAWG=no && [ "$( < "$checkRoot/calls.log" )" = "service radiusd restart
+check "the restart with IKE and AmneziaWG off leaves those services alone" 'runFragment 4.restart MVPN_IKEV2=no MVPN_WIREGUARD=yes MVPN_AMNEZIAWG=no && [ "$( < "$checkRoot/calls.log" )" = "service radiusd restart
 vpnmanager-upgrade 
 service nginx upgrade
 service wireguard restart" ]'
+check "a leftover MVPN_IKEV1=yes restarts no strongSwan" 'runFragment 4.restart MVPN_IKEV2=no MVPN_IKEV1=yes MVPN_WIREGUARD=yes MVPN_AMNEZIAWG=no && ! grep -q -E "strongswan|swanctl" "$checkRoot/calls.log"'
+check "a running firewall without the rules of the login limits is loaded again, before the application starts" ': > "$checkRoot/no-limit-rules" && runFragment 4.restart MVPN_IKEV2=no MVPN_WIREGUARD=no MVPN_AMNEZIAWG=no && [ "$( sed -n 2,3p "$checkRoot/calls.log" )" = "service ipfw restart
+vpnmanager-upgrade " ]'
+rm -f "$checkRoot/no-limit-rules"
+: > "$checkRoot/no-direct-rules"
+check "a running firewall without the rule of the direct networks is loaded again" 'runFragment 4.restart MVPN_IKEV2=no MVPN_WIREGUARD=no MVPN_AMNEZIAWG=no && grep -q -x "service ipfw restart" "$checkRoot/calls.log"'
+rm -f "$checkRoot/no-direct-rules"
 printf '%s\n' '#!/bin/sh' "echo \"vpnmanager-upgrade \$*\" >> \"$checkRoot/calls.log\"" 'exit 3' > "$checkRoot/bin/vpnmanager-upgrade"
-check "a failed application upgrade stops the restart" '! runFragment 4.restart MVPN_IKEV2=yes MVPN_IKEV1=no MVPN_WIREGUARD=yes MVPN_AMNEZIAWG=no && ! grep -q "service nginx" "$checkRoot/calls.log"'
+check "a failed application upgrade stops the restart" '! runFragment 4.restart MVPN_IKEV2=yes MVPN_WIREGUARD=yes MVPN_AMNEZIAWG=no && ! grep -q "service nginx" "$checkRoot/calls.log"'
 
 check "the machine runs both fragments, the restart after the host update" 'grep -q -F "image-install:exec-update-before:host/install/machine-mvpn.2.nginx.txt" "$machineRoot/project.inf" && grep -q -F "image-install:exec-update-after:host/install/machine-mvpn.4.restart.txt" "$machineRoot/project.inf"'
 check "the machine installs nginx" 'grep -q -F "image-install:context-variable:OS_PACKAGES:insert:nginx" "$machineRoot/project.inf"'

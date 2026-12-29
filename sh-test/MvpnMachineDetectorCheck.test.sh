@@ -56,7 +56,7 @@ runRules() {
 	( fwcmd="echo ipfw -q" ; . "$checkRoot/etc/mvpn/machine.conf" ; . "$checkRoot/rules.sh" ) > "$checkRoot/rules.out" 2>&1
 }
 
-allWords="MVPN_IKEV2=yes MVPN_IKEV1=no MVPN_WIREGUARD=yes MVPN_AMNEZIAWG=yes MVPN_POOL_IPV4_IKE=10.0.0.0/16 MVPN_POOL_IPV4_WIREGUARD=10.1.0.0/16 MVPN_POOL_IPV4_AMNEZIAWG=10.2.0.0/16"
+allWords="MVPN_IKEV2=yes MVPN_WIREGUARD=yes MVPN_AMNEZIAWG=yes MVPN_POOL_IPV4_IKE=10.0.0.0/16 MVPN_POOL_IPV4_WIREGUARD=10.1.0.0/16 MVPN_POOL_IPV4_AMNEZIAWG=10.2.0.0/16"
 
 newHost "ike wireguard amneziawg"
 check "before the detector is installed its rule file adds no rule" 'runRules && [ ! -s "$checkRoot/rules.out" ]'
@@ -91,6 +91,9 @@ check "a machine with AmneziaWG off and no Slack settings installs the detector"
 check "the settings watch two pools, and the daemon gets an empty AmneziaWG pool and no token" 'grep -q -x "    HOME_NET: \"\[10.0.0.0/16, 10.1.0.0/16\]\"" "$checkRoot/etc/suricata/suricata.yaml" && [ "$( < "$checkRoot/etc/bt-block/pools.conf" )" = "WG_POOL=\"10.1.0.0/16\"
 AWG_POOL=\"\"" ] && [ "$( sed -n 1p "$checkRoot/etc/bt-block/slack.env" )" = "BT_SLACK_TOKEN=\"\"" ]'
 check "the rule file has no AmneziaWG row" 'runRules && [ "$( sed -n "s/^ipfw -q add \([0-9]*\) .*$/\1/p" "$checkRoot/rules.out" | sort -n | tr "\n" " " )" = "91 92 94 95 96 99 " ]'
+
+newHost "wireguard"
+check "a leftover MVPN_IKEV1=yes puts no IKE pool under watch" 'runDetector $( printf "%s\n" $allWords | grep -v -E "IKEV2|AMNEZIAWG" ) MVPN_IKEV2=no MVPN_IKEV1=yes MVPN_AMNEZIAWG=no && grep -q -x "    HOME_NET: \"\[10.1.0.0/16\]\"" "$checkRoot/etc/suricata/suricata.yaml"'
 
 for hostFile in os-commands/bt-block-daemon os-services-rc.d/bt_block_daemon ; do
 	check "the host file $hostFile parses" 'sh -n "$machineRoot/data/$hostFile"'

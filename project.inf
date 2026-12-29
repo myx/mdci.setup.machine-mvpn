@@ -18,9 +18,9 @@ Provides: \
 	image-install:exec-update-after:host/install/machine-mvpn.4.restart.txt \
 	\
 	image-install:context-variable:OS_PACKAGES:insert:freeradius3 \
-	image-install:context-variable:OS_PACKAGES:insert:py311-certbot \
-	image-install:context-variable:OS_PACKAGES:insert:python311 \
-	image-install:context-variable:OS_PACKAGES:insert:py311-pip \
+	image-install:context-variable:OS_PACKAGES:insert:py312-certbot \
+	image-install:context-variable:OS_PACKAGES:insert:python312 \
+	image-install:context-variable:OS_PACKAGES:insert:py312-pip \
 	image-install:context-variable:OS_PACKAGES:insert:nginx \
 	image-install:context-variable:OS_PACKAGES:insert:suricata \
 	\

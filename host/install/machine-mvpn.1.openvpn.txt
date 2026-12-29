@@ -13,7 +13,7 @@ if [ "$MVPN_OPENVPN" != yes ] ; then
 	ipfw -q delete 98 || :
 	rm -f /usr/local/etc/mvpn/openvpn.conf /usr/local/etc/openvpn/radius.secret /usr/local/etc/rc.d/openvpn_tcp
 	# with IPsec off no manager run writes the users file again, and its logins would stay
-	if [ "$MVPN_IKEV2" != yes ] && [ "$MVPN_IKEV1" != yes ] && [ -f /usr/local/etc/raddb/users ] ; then
+	if [ "$MVPN_IKEV2" != yes ] && [ -f /usr/local/etc/raddb/users ] ; then
 		: > /usr/local/etc/raddb/users
 		[ ! -f /usr/local/etc/vpnmanager/radius.users ] || : > /usr/local/etc/vpnmanager/radius.users
 	fi

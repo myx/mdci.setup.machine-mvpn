@@ -53,24 +53,18 @@ Disallow: *
 
 async def schedule_update(current_user, websocket, request):
     logger = getLogger()
-    # logger.critical('Sleeping')
-    await sleep(5)
-    # logger.critical('Slept')
-
     try:
-        if not (websocket.application_state == WebSocketState.CONNECTED and websocket.client_state == WebSocketState.CONNECTED):
-            return False
+        while True:
+            await sleep(5)
+            if not (websocket.application_state == WebSocketState.CONNECTED and websocket.client_state == WebSocketState.CONNECTED):
+                return False
 
-        if current_user.state == 'observer':
-            response = await handle_swan_operations(current_user, 'swan_list_all', request)
-        else:
-            response = await handle_swan_operations(current_user, 'swan_list', request)
+            if current_user.state == 'observer':
+                response = await handle_swan_operations(current_user, 'swan_list_all', request)
+            else:
+                response = await handle_swan_operations(current_user, 'swan_list', request)
 
-        await websocket.send_json(response.dict())
-        # logger.critical('Update sent!')
-
-        ensure_future(schedule_update(current_user, websocket, request))
-        # logger.critical('Update scheduled')
+            await websocket.send_json(response.dict())
 
     except Exception as e:
         logger.critical("Fatal exception", exc_info=e)
@@ -79,6 +73,7 @@ async def schedule_update(current_user, websocket, request):
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     current_user = None
+    update_task = None
     await websocket.accept()
     try:
         while True:
@@ -87,10 +82,13 @@ async def websocket_endpoint(websocket: WebSocket):
                 request: known_request_schemas = pydantic.parse_obj_as(known_request_schemas, data)
                 if isinstance(request, AuthRequest):
                     current_user = await authorize(request.token)
+                    # one push loop a socket, for the user signed in last
+                    if update_task:
+                        update_task.cancel()
 
                     await websocket.send_json(AuthSuccess(username=current_user.username, tinc_hosts=os_config_service.get_tinc_hosts(), ipsec_enabled=vpnmanager.config.IPSEC_ENABLED, wg_enabled=vpnmanager.config.WG_ENABLED, awg_enabled=vpnmanager.config.AWG_ENABLED, ovpn_enabled=vpnmanager.config.OVPN_ENABLED).dict())
 
-                    ensure_future(schedule_update(current_user, websocket, request))
+                    update_task = ensure_future(schedule_update(current_user, websocket, request))
                 elif not current_user:
                     raise AuthRequired
                 else:

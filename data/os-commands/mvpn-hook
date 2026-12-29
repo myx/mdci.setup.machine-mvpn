@@ -4,4 +4,5 @@
 {
 	sed 's/^/swan4 /' /usr/local/etc/vpnmanager/data/ip4-rules.txt
 	sed 's/^/swan6 /' /usr/local/etc/vpnmanager/data/ip6-rules.txt
+	cat /usr/local/etc/vpnmanager/data/limit-rules.txt
 } | sudo /usr/local/sbin/mvpn-hook-root
