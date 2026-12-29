@@ -10,8 +10,8 @@
 # Unlike SwanActivityProbe, this capability had no standalone driver
 # before this reformat -- this include's own single-probe merge/group/
 # rank logic is new, written to reuse the EXACT same remote-capture
-# script `keeper-ndm.swan-torrent-watch.routine`'s own **round-sweep**
-# step already invokes directly: `SwanTorrentDetectCapture.sh` (remote,
+# script an outside caller
+# may invoke directly: `SwanTorrentDetectCapture.sh` (remote,
 # per node -- renamed from the retired `watch-torrent-detect.sh`, never
 # edited directly, per the human-owner's own standing "watch-*.sh is
 # read-only reference, new capture logic goes in a brand-new
@@ -19,10 +19,9 @@
 # the report-format logic that used to live in the now-retired
 # standalone `watch-torrent-report-format.sh` script, folded in as this
 # capability's own single source of truth -- both this driver and
-# `keeper-ndm.swan-torrent-watch.routine`'s own **new-detection-report**/
-# **round-summary-report**/**close-out** steps call it directly
+# an outside caller call it directly
 # (source-guard: `type SwanTorrentReportFormat >/dev/null 2>&1 || .
-# "$SWAN_LIB_DIR/SwanTorrentDetect.include"`) instead of each invoking
+# "$MVPN_LIB_DIR/SwanTorrentDetect.include"`) instead of each invoking
 # its own copy of a standalone script. The former standalone formatter
 # script is retired.
 #
@@ -30,18 +29,18 @@
 # fixed live this pass: a real run showed a bare tunnel IP,
 # `10.34.0.3`, instead of an account name, violating the
 # repeatedly-emphasized "never a bare tunnel IP" rule). Resolution now
-# happens inside `SwanTorrentDetectCapture.sh` itself, on the swan node,
+# happens inside `SwanTorrentDetectCapture.sh` itself, on the mvpn node,
 # using the exact same pubkey/EAP-identity join map
 # `SwanActivityTransportCapture.sh` already builds and trusts -- an IP
 # that doesn't resolve to a known account is dropped there, never
 # emitted as a bare IP. This driver's own rows below are keyed by
-# resolved swan_id, matching what `SwanTorrentReportFormat`'s own
+# resolved login_id, matching what `SwanTorrentReportFormat`'s own
 # column-shape documentation already called "account_id".
 #
 # `SwanTorrentDetectCapture.sh` accepts an optional capture-duration
 # argument ($1, seconds) with its own hardcoded default (50s) preserved
-# when called with none -- exactly how the routine's own **round-sweep**
-# still invokes it (`bash -s < SwanTorrentDetectCapture.sh`, no args).
+# when called with none, as in
+# `bash -s < SwanTorrentDetectCapture.sh`.
 # This driver always passes probeTime explicitly instead.
 #
 # `SwanTorrentReportFormat` has no `--format`/`--skip-*` support of its
@@ -56,21 +55,15 @@
 # `--monitor <retentionDays>` turns this otherwise-stateless single
 # probe into a read-merge-write step against a small local state
 # directory: `$MMDAPP/.local/temp/setup.machine-mvpn/torrent-monitor/`.
-# Both this driver's own account-table and the routine's own are now
-# keyed by resolved swan_id (see the identity-resolution note above),
-# but they still stay in separate subdirectories: the routine's own
-# sweep may be running concurrently against the very same file
-# basenames in its own directory, and a second writer sharing that
-# directory risks a real read/write race. Same file basenames are still
-# used inside this driver's own subdirectory (`account-table.tsv`,
-# `dht-report-count`, `round-<N>/`) so the shape stays recognizable,
-# just isolated from the routine's own copies.
+# The account table is keyed by resolved login_id (see the
+# identity-resolution note above). The directory holds
+# `account-table.tsv`, `dht-report-count` and `round-<N>/`.
 #
-# SwanTorrentDetect <SWAN_LIB_DIR> <probeTime> <reportMode:true|false> <taskList> [--top <N>] [--monitor <retentionDays>]
-#   SWAN_LIB_DIR    absolute path to this capability's own sh-lib dir.
+# SwanTorrentDetect <MVPN_LIB_DIR> <probeTime> <reportMode:true|false> <taskList> [--top <N>] [--monitor <retentionDays>]
+#   MVPN_LIB_DIR    absolute path to this capability's own sh-lib dir.
 #   probeTime       tcpdump capture-duration seconds, passed through to
 #                   SwanTorrentDetectCapture.sh as its own $1 (driver
-#                   default: 45; the routine's own bare invocation keeps
+#                   default: 45; a bare invocation of the capture script keeps
 #                   defaulting to 50, unaffected by this driver's own
 #                   default).
 #   reportMode      "true": run SwanTorrentReportFormat (--dht-probe, or
@@ -106,7 +99,7 @@
 SwanTorrentDetect(){
 	set -e
 
-	local SWAN_LIB_DIR="$1" probeTime="$2" reportMode="$3" taskList="$4"; shift 4
+	local MVPN_LIB_DIR="$1" probeTime="$2" reportMode="$3" taskList="$4"; shift 4
 
 	local top="" monitorRetentionDays=""
 	while [ "$#" -gt 0 ] ; do
@@ -118,7 +111,7 @@ SwanTorrentDetect(){
 	done
 
 	if [ -z "$taskList" ] ; then
-		echo "SwanTorrentDetect: No swan-node targets selected." >&2
+		echo "SwanTorrentDetect: No mvpn-node targets selected." >&2
 		return 1
 	fi
 
@@ -174,7 +167,7 @@ SwanTorrentDetect(){
 		sshHost="${sshTarget%%:*}"
 		sshPort="${sshTarget##*:}"
 		safeName="${projectName//\//_}"
-		( ssh -p "$sshPort" -o ConnectTimeout=5 -o BatchMode=yes "root@$sshHost" bash -s -- "$probeTime" < "$SWAN_LIB_DIR/SwanTorrentDetectCapture.sh" \
+		( ssh -p "$sshPort" -o ConnectTimeout=5 -o BatchMode=yes "root@$sshHost" bash -s -- "$probeTime" < "$MVPN_LIB_DIR/SwanTorrentDetectCapture.sh" \
 			> "$workDir/$safeName.torrent.out" 2>"$workDir/$safeName.torrent.err" ) &
 		sshPid=$!
 		( sleep "$sshWatchdogSecs"; kill -9 "$sshPid" 2>/dev/null ) &
@@ -245,10 +238,10 @@ SwanTorrentDetect(){
 	fi
 
 	# Group SwanTorrentDetectCapture.sh's own raw resolved
-	# "<swan_id>\tDHT_CONFIRMED\t<ip>\t<node>\t<method>" /
-	# "<swan_id>\tHASH:<hex>\t<ip>\t<node>\t<method>" rows into one row
+	# "<login_id>\tDHT_CONFIRMED\t<ip>\t<node>\t<method>" /
+	# "<login_id>\tHASH:<hex>\t<ip>\t<node>\t<method>" rows into one row
 	# per account:
-	#   <swan_id>\t<probe-timestamp-utc>\t<hashes_csv>
+	#   <login_id>\t<probe-timestamp-utc>\t<hashes_csv>
 	# (hashes_csv empty when only DHT_CONFIRMED, no HASH, was seen for
 	# that account) -- the exact 3-column shape SwanTorrentReportFormat's
 	# own --dht-probe/--dht-round modes expect. A trailing 4th column
@@ -256,13 +249,12 @@ SwanTorrentDetect(){
 	# tunnel_ip/node/method (SwanTorrentDetectGroup.awk's own columns
 	# 5-7) ride alongside too, in torrent-agg-full.tsv below, for a
 	# caller needing the identity-resolution detail SwanTorrentReportFormat
-	# itself never sees (e.g. keeper-ndm.swan-torrent-watch.routine's own
-	# new-detection-report/resolve-identity steps).
+	# itself never sees.
 	local probeTimestamp
 	probeTimestamp="$(date -u +"%H:%M UTC")"
 	# Grouping logic: SwanTorrentDetectGroup.awk -- see that file's own
 	# header for its output shape.
-	awk -F'\t' -v OFS='\t' -v ts="$probeTimestamp" -f "$SWAN_LIB_DIR/SwanTorrentDetectGroup.awk" \
+	awk -F'\t' -v OFS='\t' -v ts="$probeTimestamp" -f "$MVPN_LIB_DIR/SwanTorrentDetectGroup.awk" \
 		"$workDir/torrent-merged.tsv" | sort -t $'\t' -k4,4rn -k1,1 > "$workDir/torrent-agg-ranked.tsv"
 
 	if [ -n "$top" ] ; then
@@ -285,14 +277,14 @@ SwanTorrentDetect(){
 		mkdir -p "$stateDir"
 		local accountTable="$stateDir/account-table.tsv"
 		[ -f "$accountTable" ] || : > "$accountTable"
-		# Merge this round's rows into the persisted table: an IP not seen
-		# this round keeps its prior last-seen/hashes untouched; an IP seen
+		# Merge this round's rows into the persisted table: an account not seen
+		# this round keeps its prior last-seen/hashes untouched; an account seen
 		# this round gets this round's timestamp, and its hash set becomes
 		# the union of old+new (same seenHash dedup idiom as the grouping
 		# awk above, extended across old+new instead of within one round).
 		# Merge logic: SwanTorrentMergeAccountTable.awk -- see that file's
 		# own header for the union/carry-forward semantics.
-		awk -F'\t' -v OFS='\t' -f "$SWAN_LIB_DIR/SwanTorrentMergeAccountTable.awk" \
+		awk -F'\t' -v OFS='\t' -f "$MVPN_LIB_DIR/SwanTorrentMergeAccountTable.awk" \
 			"$accountTable" "$workDir/torrent-agg.tsv" > "$stateDir/account-table.tsv.new" \
 			&& mv "$stateDir/account-table.tsv.new" "$accountTable"
 
@@ -332,9 +324,7 @@ SwanTorrentDetect(){
 #   retired standalone `watch-torrent-report-format.sh` -- this
 #   function is now the single source of truth, called by both
 #   SwanTorrentDetect (above) and
-#   `keeper-ndm.swan-torrent-watch.routine`'s own
-#   **new-detection-report**/**round-summary-report**/**close-out**
-#   steps. Turns already-reduced DHT confirmation data into Slack-ready
+#   by an outside caller. Turns already-reduced DHT confirmation data into Slack-ready
 #   markdown, pre-split into `# MD-Section-Headers` sections so the
 #   calling agent/session can relay the output directly without
 #   re-parsing or reformatting it. `*bold*`/`_italic_` throughout is
@@ -398,7 +388,7 @@ SwanTorrentReportFormat(){
 			fi
 		done < "$tsv"
 		# A friendly one-liner for the genuinely-empty case, in the report
-		# body itself (not the retired stderr-only "no swan node returned
+		# body itself (not the retired stderr-only "no mvpn node returned
 		# any DHT rows..." disclaimer this session already removed) --
 		# still never the retired "(none captured)"/"Continuing." filler.
 		[ "$any" = true ] || echo "_No DHT activity detected this probe._"

@@ -23,6 +23,7 @@ Provides: \
 	image-install:context-variable:OS_PACKAGES:insert:py312-pip \
 	image-install:context-variable:OS_PACKAGES:insert:nginx \
 	image-install:context-variable:OS_PACKAGES:insert:suricata \
+	image-install:context-variable:OS_PACKAGES:insert:perl5 \
 	\
 	image-install:context-variable:MVPN_WAN_INTERFACE:define:wan \
 	\

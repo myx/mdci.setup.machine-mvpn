@@ -2,6 +2,9 @@
 
 [ -n "${MVPN_JWKS:-}" ] || { echo "ERROR: MVPN_JWKS is not set in the instance project: the portal keys the manager trusts" >&2 ; exit 1 ; }
 
+# what a login with an exit node reaches from this node, read here as the manager reads it at start
+python3.12 -I -c 'import ipaddress, sys ; [ipaddress.ip_network(netText) for netText in sys.argv[1].split()]' "${MVPN_DIRECT_NETWORKS:-}" || { echo "ERROR: MVPN_DIRECT_NETWORKS: not a list of IPv4 or IPv6 addresses and CIDR networks" >&2 ; exit 1 ; }
+
 # wg-quick runs these lines of a tunnel conf as root. An earlier install let the service write the confs, so one that holds them is not used
 for confPath in /usr/local/etc/wireguard/wg0.conf /usr/local/etc/amnezia/awg0.conf ; do
 	[ ! -f "$confPath" ] || ! grep -q -i -E "^[[:space:]]*(Pre|Post)(Up|Down)[[:space:]]*=" "$confPath" || { echo "ERROR: $confPath holds a PreUp, PostUp, PreDown or PostDown line, and this package writes none: read it and remove the line" >&2 ; exit 1 ; }

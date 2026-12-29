@@ -18,7 +18,7 @@ for stubName in certbot service swanctl ; do
 	printf '%s\n' '#!/bin/sh' "echo \"$stubName \$*\" >> \"$checkRoot/calls.log\"" > "$checkRoot/bin/$stubName"
 done
 sed -e "s|/usr/local/etc/|$checkRoot/etc/|g" "$machineRoot/data/os-commands/mvpn-reload" > "$checkRoot/bin/mvpn-reload"
-cp "$machineRoot/data/os-commands/mvpn-reload.awk" "$checkRoot/bin/"
+printf '%s\n' '#!/bin/sh' "echo \"mvpn-cert \$*\" >> \"$checkRoot/calls.log\"" > "$checkRoot/bin/mvpn-cert"
 chmod +x "$checkRoot/bin"/*
 failCount=0
 
@@ -54,6 +54,14 @@ printf '%s\n' 'key' > "$checkRoot/etc/letsencrypt/live/vpn.example.test/privkey.
 printf '%s\n' '-----BEGIN CERTIFICATE-----' 'leaf' '-----END CERTIFICATE-----' '-----BEGIN CERTIFICATE-----' 'issuer' '-----END CERTIFICATE-----' > "$checkRoot/etc/letsencrypt/live/vpn.example.test/fullchain.pem"
 printf '%s\n' 'stale' > "$checkRoot/etc/swanctl/x509/cert-99"
 : > "$checkRoot/calls.log"
+check "mvpn-reload reloads nginx, then hands the two files of certbot to mvpn-cert" 'runReload && [ "$( < "$checkRoot/calls.log" )" = "service nginx status
+service nginx reload
+mvpn-cert $checkRoot/etc/letsencrypt/live/vpn.example.test/privkey.pem $checkRoot/etc/letsencrypt/live/vpn.example.test/fullchain.pem" ]'
+
+# from here on the command of the feature does the work
+sed -e "s|/usr/local/etc/|$checkRoot/etc/|g" -e "s|^PATH=|PATH=$checkRoot/bin:|" "$machineRoot/../setup.feature-mvpn/data/os-commands/mvpn-cert" > "$checkRoot/bin/mvpn-cert"
+cp "$machineRoot/../setup.feature-mvpn/data/os-commands/mvpn-cert.awk" "$checkRoot/bin/"
+: > "$checkRoot/calls.log"
 check "mvpn-reload on a host with no swanctl.conf reloads nginx only" 'runReload && [ "$( < "$checkRoot/calls.log" )" = "service nginx status
 service nginx reload" ] && [ -f "$checkRoot/etc/swanctl/x509/cert-99" ]'
 
@@ -65,6 +73,12 @@ check "every certs line names both files, and none keeps the placeholder" '[ "$(
 check "the key is linked for strongSwan and no scratch file is left" '[ "$( readlink "$checkRoot/etc/swanctl/private/privkey.pem" )" = "$checkRoot/etc/letsencrypt/live/vpn.example.test/privkey.pem" ] && [ "$( ls "$checkRoot/etc/swanctl" | tr "\n" " " )" = "private swanctl.conf x509 x509ca " ]'
 check "nginx and strongSwan are reloaded" 'grep -q -x "service nginx reload" "$checkRoot/calls.log" && grep -q -x "swanctl --flush-certs" "$checkRoot/calls.log" && grep -q -x "service strongswan reload" "$checkRoot/calls.log"'
 check "a second run changes nothing in swanctl.conf" 'cp "$checkRoot/etc/swanctl/swanctl.conf" "$checkRoot/first.conf" && runReload && cmp -s "$checkRoot/first.conf" "$checkRoot/etc/swanctl/swanctl.conf"'
+
+cp "$checkRoot/bin/service" "$checkRoot/service.kept"
+printf '%s\n' '[ "$*" != "strongswan reload" ]' >> "$checkRoot/bin/service"
+: > "$checkRoot/calls.log"
+check "a strongSwan that fails to reload fails mvpn-reload, with nginx reloaded" '! runReload && grep -q -x "service nginx reload" "$checkRoot/calls.log"'
+cp "$checkRoot/service.kept" "$checkRoot/bin/service"
 
 for inputName in MVPN_NAME MVPN_ACME_EMAIL ; do
 	check "the certbot fragment without $inputName stops and names it" '! runCertbot $( printf "%s\n" MVPN_NAME=vpn.example.test MVPN_ACME_EMAIL=acme@example.test | grep -v "^$inputName=" ) && grep -q "ERROR: $inputName is not set" "$checkRoot/run.out" && [ ! -s "$checkRoot/calls.log" ]'

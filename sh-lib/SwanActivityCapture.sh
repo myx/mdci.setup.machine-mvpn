@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# ssh-piped into one swan node -- by keeper-ndm.swan-activity-watch.routine
-# (daemon-state leg) and by SwanActivityCombinedCapture.sh. Not deployed,
+# ssh-piped into one mvpn node -- by SwanRuntimeStatus and, as the
+# daemon-state leg, by SwanActivityCombinedCapture.sh. Not deployed,
 # not auto-run; needs a fresh human-owner go-ahead each invocation.
 #
 # Reads only already-established WireGuard/AmneziaWG/strongSwan daemon
 # state (wg/awg dump, swanctl --list-sas) -- no packet capture. Resolves
 # each peer/SA to a real account by exact WG/AWG pubkey match or IKEv2
 # EAP identity against /usr/local/etc/vpnmanager/accounts/*.account.json,
-# never by tunnel IP alone (see ncz/infra/accounts-ncz/MAGIC.md). Only a
+# never by tunnel IP alone. Only a
 # peer/SA genuinely seen connected/exchanging this snapshot is emitted --
 # never a configured-peer roster, never cumulative-since-ever.
 #
@@ -17,7 +17,7 @@
 # real per-window data for that account/protocol this probe.
 #
 # Emits one TSV line per (session, protocol, family) peer/SA observed:
-#   <swan_id>\t<protocol>\t<family>\t<exit_node>\t<remote_host>\t<rx_bytes>\t<tx_bytes>
+#   <login_id>\t<protocol>\t<family>\t<exit_node>\t<remote_host>\t<rx_bytes>\t<tx_bytes>
 # exit_node: this account's own account.json "exit-node" (may legitimately
 #   differ from the node this ran on -- this node is this row's *entry*
 #   node; entry_node itself is tagged by the caller when merging).
@@ -34,7 +34,7 @@ command -v perl >/dev/null 2>&1 || { echo "FLOW_CAPTURE_FAIL:no-perl" >&2; exit 
 WORKDIR=$(mktemp -d)
 trap 'rm -rf "$WORKDIR"' EXIT
 
-# --- account identity maps: pubkey -> swan_id (wg, awg), swan_id -> exit_node ---
+# --- account identity maps: pubkey -> login_id (wg, awg), login_id -> exit_node ---
 perl -MJSON::PP -e '
   my $dir = shift @ARGV;
   my $out = shift @ARGV;
@@ -141,7 +141,7 @@ if command -v awg >/dev/null 2>&1; then
 fi
 
 # --- IKEv2 (strongSwan) ---
-# EAP identity is normally the swan_id verbatim, but some client configs
+# EAP identity is normally the login_id verbatim, but some client configs
 # (native/PSK/cert-only) fall back to their own address as the IKE
 # identity -- validate $id against the known account-id set (exit.tsv)
 # and drop the row entirely rather than leak a raw IP as an "id".

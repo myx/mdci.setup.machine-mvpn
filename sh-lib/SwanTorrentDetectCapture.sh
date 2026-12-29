@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Operational diagnostic script, not part of the deployed swan image (no
+# Operational diagnostic script, not part of the deployed image (no
 # project.inf reference) -- piped into one node's shell over ssh by
 # `SwanTorrentDetect.include`. Not scheduled or auto-run; every live
 # invocation needs its own fresh human-owner go-ahead.
@@ -12,7 +12,7 @@
 # REAL FIX added in this rename: the retired script emitted the bare
 # tunnel IP as its own identity column, deferring account-id resolution
 # entirely to a separate, multi-call sweep
-# (`keeper-ndm.swan-torrent-watch.routine`'s own **resolve-identity**
+# (a later identity-resolution
 # step). Live-verified against a real node this pass, `--torrent-detect
 # -report`'s own report showed a raw tunnel IP (`10.34.0.3`) instead of
 # an account name -- the human-owner's own repeatedly-emphasized rule is
@@ -20,14 +20,13 @@
 # a bare tunnel IP or credential. This script now builds the exact same
 # pubkey/EAP-identity join map `SwanActivityTransportCapture.sh` already
 # builds and trusts (WireGuard/AmneziaWG: peer's own AllowedIPs from
-# `wg`/`awg show <iface> dump`, joined to swan_id by exact public-key
+# `wg`/`awg show <iface> dump`, joined to login_id by exact public-key
 # match; IKEv2: `swanctl --list-sas`'s own virtual-IP list, joined by
 # validated EAP identity) and resolves every DHT_CONFIRMED/HASH tunnel
 # IP through it before ever emitting a row -- an IP that doesn't resolve
 # to a known account (e.g. tinc-mesh backbone traffic, or a session that
 # ended between capture and identity read) is dropped, never reported
-# as a bare IP or guessed at. Same "never by tunnel IP alone" rule as
-# `ncz/infra/accounts-ncz/MAGIC.md`.
+# as a bare IP or guessed at: never by tunnel IP alone.
 #
 # Successor to (half of) the retired `torrent-watch-remote-sweep.sh` --
 # UDP DHT capture/detection only. The flow/peer-count table that script
@@ -35,11 +34,10 @@
 # interfaces has been split out entirely; it was dead code (nothing ever
 # consumed that peer-count table in any report) and is not reproduced
 # here. Traffic-volume/session flow reporting is a separate, unrelated
-# capability now (`watch-flow-capture.sh` and its own
-# `keeper-ndm.swan-flow-watch.routine`) -- not part of BitTorrent
+# capability now (`watch-flow-capture.sh`) -- not part of BitTorrent
 # detection specifically, and this script has no dependency on it.
 #
-# Runs entirely on the swan node via ssh. Captures every present VPN
+# Runs entirely on the mvpn node via ssh. Captures every present VPN
 # interface for 50s in parallel (one `tcpdump -xx udp` hex capture per
 # interface), merges server-side, and extracts DHT KRPC bencode markers
 # (find_node/get_peers/announce_peer) from the raw hex, plus any
@@ -52,16 +50,15 @@
 #
 # Optional $1: capture-duration seconds for the per-interface tcpdump
 # window (default 50, unchanged from this script's original hardcoded
-# value) -- `keeper-ndm.swan-torrent-watch.routine`'s own **round-sweep**
-# step still pipes this script in with no arguments at all
+# value) -- a caller may pipe this script in with no arguments at all
 # (`bash -s < SwanTorrentDetectCapture.sh`), so that default is
 # load-bearing and must never change out from under it;
 # `RemoteSwanTools.fn.sh`'s own `--torrent-detect[-report]` subcommands
 # are what pass this argument explicitly, via their own `--probe-time`
 # flag.
 #
-# Emits, one per line: `<swan_id>\tDHT_CONFIRMED\t<tunnel_ip>\t<node>\t<method>`
-# / `<swan_id>\tHASH:<hex>\t<tunnel_ip>\t<node>\t<method>` -- resolved
+# Emits, one per line: `<login_id>\tDHT_CONFIRMED\t<tunnel_ip>\t<node>\t<method>`
+# / `<login_id>\tHASH:<hex>\t<tunnel_ip>\t<node>\t<method>` -- resolved
 # account id first (never a bare tunnel IP alone), raw tunnel_ip/node/
 # resolution-method riding along for callers that need the detail behind it.
 set -eu
@@ -72,7 +69,7 @@ trap 'rm -rf "$WORKDIR"' EXIT
 CAPTURE_SECS="${1:-50}"
 NODE="$(hostname)"
 
-# --- account identity maps: pubkey -> swan_id (wg, awg), known swan_ids ---
+# --- account identity maps: pubkey -> login_id (wg, awg), known login_ids ---
 # Same account.json read `SwanActivityTransportCapture.sh` already
 # does -- duplicated here rather than shared, since these are
 # independent ssh-piped scripts with no shared include of their own
@@ -127,7 +124,7 @@ if [ -s "$WORKDIR/awg.priv.tsv" ] && command -v awg >/dev/null 2>&1; then
   done < "$WORKDIR/awg.priv.tsv"
 fi
 
-# --- tunnel-ip -> swan_id/method map, the join key the DHT parse below uses ---
+# --- tunnel-ip -> login_id/method map, the join key the DHT parse below uses ---
 : > "$WORKDIR/ip2id.tsv"
 
 if command -v wg >/dev/null 2>&1; then
@@ -194,7 +191,7 @@ PARSE_PERL='
     my $node = shift @ARGV;
     my (%id, %method);
     if (open(my $mf, "<", $mapFile)) {
-      while (<$mf>) { chomp; my ($ip, $swanid, $m) = split /\t/; $id{$ip} = $swanid if defined $swanid; $method{$ip} = $m if defined $m; }
+      while (<$mf>) { chomp; my ($ip, $loginid, $m) = split /\t/; $id{$ip} = $loginid if defined $loginid; $method{$ip} = $m if defined $m; }
       close $mf;
     }
     my ($cur_ip, $hex) = ("", "");
@@ -205,11 +202,11 @@ PARSE_PERL='
       my $bytes = $hex; $hex = "";
       return unless $cur_ip && $bytes;
       return unless exists $id{$cur_ip}; # unresolved -- never guessed/reported by bare IP
-      my $swanid = $id{$cur_ip};
+      my $loginid = $id{$cur_ip};
       my $m = $method{$cur_ip} // "";
       my $bin = pack("H*", $bytes);
-      print "$swanid\tDHT_CONFIRMED\t$cur_ip\t$node\t$m\n" if $bin =~ /find_node|get_peers|announce_peer/;
-      if ($bin =~ /9:info_hash20:(.{20})/s) { print "$swanid\tHASH:" . unpack("H*", $1) . "\t$cur_ip\t$node\t$m\n"; }
+      print "$loginid\tDHT_CONFIRMED\t$cur_ip\t$node\t$m\n" if $bin =~ /find_node|get_peers|announce_peer/;
+      if ($bin =~ /9:info_hash20:(.{20})/s) { print "$loginid\tHASH:" . unpack("H*", $1) . "\t$cur_ip\t$node\t$m\n"; }
     }
     while (<STDIN>) {
       if (/^\d\d:\d\d:\d\d\.\d+ IP /) {

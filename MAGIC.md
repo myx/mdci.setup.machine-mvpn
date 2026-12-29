@@ -4,9 +4,8 @@ Maintainer notes. Users read `README.md`. How the packages compose: `../MAGIC.md
 
 ## The swan compatibility rule
 
-
 - The host keeps what a swan server's data has: the RADIUS users file, the conf paths of both tunnels, `/usr/local/etc/vpnmanager` with `accounts/` and `data/`, and the account file fields. The host names are `vpnmanager` and `MVPN_`.
-- Byte-identical to the output of the package it came from, for the same inputs: `swanctl.conf`, the five RADIUS files with the secret filled, and `suricata.yaml` for three pools. `nginx.conf` differs in its one socket line, `/tmp/vpnmanager.uvicorn.sock`. The firewall gives ipfw the same calls: 48 of the base, the eight of the detector, and the three of the direct networks.
+- Byte-identical to the output of the package it came from, for the same inputs: `swanctl.conf`, the five RADIUS files with the secret filled, and `suricata.yaml` for three pools. `nginx.conf` differs in its socket line, `/tmp/vpnmanager.uvicorn.sock`, and its access rule: nginx admits `MVPN_PORTAL_ADDRESSES` alone, on the whole server. The firewall gives ipfw the same calls: 48 of the base, the eight of the detector, the three of the direct networks, and the four of the mesh table.
 - What moved: the hook commands and the reload command are in `/usr/local/sbin`, where the floor places `data/os-commands`. The monit file of the detector is `monitrc-mvpn-detector.conf`. A host moved from the old package keeps a `monitrc-swan.conf` and a `monitrc-suricata.conf` that name the same processes, and they are removed there by hand.
 - The mesh is brought by `setup.feature-mvpn`. A host that was given the network `swanmesh` by this package keeps its `tincd_cfg` entry and its `monitrc-mvpn-mesh.conf`, which are removed there by hand.
 
@@ -27,10 +26,11 @@ Maintainer notes. Users read `README.md`. How the packages compose: `../MAGIC.md
 - The machine keeps its own whole script, `data/mvpn-machine/ipfw.rules`, installed as `/usr/local/etc/ipfw.rules` and set as `firewall_script`. It does not use the standard script of `myx.common`.
 - The standard script denies `10.0.0.0/8` arriving on `wan`, where IKE clients of a `10.` pool arrive after decryption. The IKE rule file of the feature jumps that deny. The script of the machine has no such deny. This is a reading of the scripts, not a host test.
 - The script reads `/usr/local/etc/mvpn/machine.conf`, sources every `ipfw.d/ipfw-mvpn-*.sh`, and adds a NAT row only for a pool whose protocol left its settings file.
-- The firewall is loaded again by the detector fragment, where no detector rule is loaded yet, and by the restart, where OpenVPN is on and rule 509 is missing. The restart also reloads the firewall where rule 349 is missing. Any other changed rule reaches a running host at its next firewall restart.
+- The firewall is loaded again by the detector fragment, where no detector rule is loaded yet, and by the restart, where OpenVPN is on and rule 509 is missing. The restart also reloads the firewall where rule 349 or the table `mvpnMesh` is missing. Any other changed rule reaches a running host at its next firewall restart.
 - Per-login limits: the manager writes `limit-rules.txt`, the hook loads it into `ipfw` tables by swap and keeps a copy for boot. Rules 120 to 123 enforce it. Router nodes have no such rules.
 - An administrator's block is recorded in `blocked-by-admin`. A user who is not an administrator cannot lift it or delete that login.
 - Direct networks: the manager puts `MVPN_DIRECT_NETWORKS` into `limit-rules.txt` as table `mvpnDirect`. The two rules 349 skip the forwards of 350 and 360 for them, and leave the count rule 348 in the path.
+- The mesh: `mvpn-mesh-table` fills the table `mvpnMesh` from the applied mesh lists, with each mesh network and the own subnet of the node there, and two more rules 349 skip the forwards for them. The firewall runs it at its start, and `mvpn-mesh apply` after each list.
 - The `login` command of the manager CLI makes or resets a login and reads no portal key. `domain/authorization_errors.py` keeps the store apart from the token check, which does.
 
 ## What the application needs
@@ -52,7 +52,7 @@ Maintainer notes. Users read `README.md`. How the packages compose: `../MAGIC.md
 ## Not done
 
 - Nothing here ran on a host.
-- The operator tooling under `sh-lib` and `sh-scripts/RemoteSwanTools.fn.sh` is the old text with its folder paths renamed. It parses, and has no check.
+- The operator tooling under `sh-lib` and `sh-scripts/RemoteSwanTools.fn.sh` carries the names of this service. Its check covers its text and a call with no target; no probe ran on a host.
 
 ## Scope
 

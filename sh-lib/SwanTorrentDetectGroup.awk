@@ -1,13 +1,13 @@
 # Extracted from SwanTorrentDetect.include's own SwanTorrentDetect()
 # shell function -- groups SwanTorrentDetectCapture.sh's own raw,
-# already-identity-resolved "<swan_id>\tDHT_CONFIRMED\t<ip>\t<node>\t<method>"
-# / "<swan_id>\tHASH:<hex>\t<ip>\t<node>\t<method>" rows into one row per
+# already-identity-resolved "<login_id>\tDHT_CONFIRMED\t<ip>\t<node>\t<method>"
+# / "<login_id>\tHASH:<hex>\t<ip>\t<node>\t<method>" rows into one row per
 # account. Invoked as:
 #   awk -F'\t' -v OFS='\t' -v ts="<probe-timestamp-utc>" \
-#     -f "$SWAN_LIB_DIR/SwanTorrentDetectGroup.awk" torrent-merged.tsv
+#     -f "$MVPN_LIB_DIR/SwanTorrentDetectGroup.awk" torrent-merged.tsv
 # Output (stdout), one row per account, unsorted (SwanTorrentDetect's
 # own shell body pipes this through `sort` afterwards):
-#   <swan_id> <ts> <hashes_csv> <distinct_hash_count> <tunnel_ip> <node> <method>
+#   <login_id> <ts> <hashes_csv> <distinct_hash_count> <tunnel_ip> <node> <method>
 # hashes_csv is empty when only a bare DHT_CONFIRMED, no HASH, was seen
 # for that account this round. tunnel_ip/node/method are this account's
 # first-seen-this-round values. Columns 4-7 ride along only for the

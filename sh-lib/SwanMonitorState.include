@@ -8,9 +8,7 @@
 # `.include` convention.
 #
 # Each capability keeps its own state directory (never shared between
-# --torrent-detect and --activity-probe, and never the same directory
-# `keeper-ndm.swan-torrent-watch.routine`'s own live agent-driven sweep
-# writes to -- see SwanTorrentDetect.include's own header for why) --
+# --torrent-detect and --activity-probe) --
 # these two helpers just operate on whatever directory they're given.
 
 # SwanMonitorNextRound <stateDir> <counterFile>

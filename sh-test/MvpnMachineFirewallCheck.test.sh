@@ -21,6 +21,9 @@ done
 printf '%s\n' '#!/bin/sh' "echo \"pkg \$*\" >> \"$checkRoot/calls.log\"" '[ "$1" != query ] || echo 1' > "$checkRoot/bin/pkg"
 printf '%s\n' '#!/bin/sh' 'case "$3" in (10.1.0.0/16) echo 10.1.255.254 ;; (10.2.0.0/16) echo 10.2.255.254 ;; (*) exit 1 ;; esac' > "$checkRoot/bin/ipcalc"
 printf '%s\n' '#!/bin/sh' 'echo "ipfw $*"' > "$checkRoot/bin/ipfw"
+printf '%s\n' '#!/bin/sh' 'echo node.example.test' > "$checkRoot/bin/hostname"
+# the command of the feature that fills the mesh table. jq is the host's own
+[ ! -f "$featureRoot/data/os-commands/mvpn-mesh-table" ] || sed -e "s|/usr/local/etc/|$checkRoot/etc/|g" -e "s|^PATH=|PATH=$checkRoot/bin:|" "$featureRoot/data/os-commands/mvpn-mesh-table" > "$checkRoot/bin/mvpn-mesh-table"
 chmod +x "$checkRoot/bin"/*
 failCount=0
 
@@ -66,7 +69,7 @@ installHost() {
 	for ruleFile in "$featureRoot"/data/ipfw.d/ipfw-mvpn-*.sh "$machineRoot"/data/ipfw.d/ipfw-mvpn-*.sh ; do
 		[ ! -f "$ruleFile" ] || sed "s|/usr/local/etc/|$checkRoot/etc/|g" "$ruleFile" > "$checkRoot/etc/ipfw.d/${ruleFile##*/}"
 	done
-	sed -e "s|/usr/local/etc/|$checkRoot/etc/|g" -e 's|/sbin/ipfw|ipfw|g' "$checkRoot/etc/ipfw.rules" > "$checkRoot/rules.sh"
+	sed -e "s|/usr/local/etc/|$checkRoot/etc/|g" -e "s|/usr/local/sbin/|$checkRoot/bin/|g" -e 's|/sbin/ipfw|ipfw|g' "$checkRoot/etc/ipfw.rules" > "$checkRoot/rules.sh"
 	PATH="$checkRoot/bin:$PATH" sh "$checkRoot/rules.sh" > "$checkRoot/rules.out" 2>&1
 }
 
@@ -83,13 +86,22 @@ check "the host fragment sets the firewall script and installs it closed to othe
 check "its firewall has no rule between the IKE jump and the port denies" 'case " $( ruleNumbers )" in (*" 230 250 "*) ;; (*) false ;; esac'
 
 check "a machine with WireGuard alone installs" 'installHost no yes no ""'
-check "its firewall has no IKE, AmneziaWG or transit row" '[ "$( ruleNumbers )" = "100 110 120 121 122 123 201 202 203 204 205 210 211 212 213 214 215 250 251 270 300 311 349 349 350 360 400 401 500 501 502 503 506 600 601 602 702 900 901 " ]'
+check "its firewall has no IKE, AmneziaWG or transit row" '[ "$( ruleNumbers )" = "100 110 120 121 122 123 201 202 203 204 205 210 211 212 213 214 215 250 251 270 300 311 349 349 349 349 350 360 400 401 500 501 502 503 506 600 601 602 702 900 901 " ]'
 check "a machine with IKEv2 alone installs" 'installHost yes no no ""'
-check "its firewall has the IKE rows and no tunnel row" '[ "$( ruleNumbers )" = "100 110 120 121 122 123 201 202 203 204 205 210 211 212 213 214 215 230 250 251 270 300 310 349 349 350 360 400 401 500 501 502 503 504 505 600 601 602 701 900 901 " ]'
+check "its firewall has the IKE rows and no tunnel row" '[ "$( ruleNumbers )" = "100 110 120 121 122 123 201 202 203 204 205 210 211 212 213 214 215 230 250 251 270 300 310 349 349 349 349 350 360 400 401 500 501 502 503 504 505 600 601 602 701 900 901 " ]'
 # a login with an exit node reaches a direct network from this node: its packets pass over the two forwards, to NAT
 check "ahead of the forwards to an exit node, what goes to a direct network passes over them" '[ "$( grep -F mvpnDirect "$checkRoot/rules.out" )" = "ipfw -q table mvpnDirect create type addr
 ipfw -q add 349 skipto 400 ip4 from table(swan4) to table(mvpnDirect) out
 ipfw -q add 349 skipto 400 ip6 from table(swan6) to table(mvpnDirect) out" ]'
+
+# a host that applied a mesh list and holds one listed network, its firewall started again
+mkdir -p "$checkRoot/etc/mvpn/mesh"
+printf '%s\n' '{"mesh":{"name":"fx","network4":"10.255.0.0/24","network6":"fc10::/64"},"tinc":{"node.example.test":{"subnet":"10.20.0.0/24","subnet6":""},"other.example.test":{"subnet":"10.30.0.0/24","subnet6":""}},"clients":{}}' > "$checkRoot/etc/mvpn/mesh/fx.json"
+printf '%s\n' 'mvpnDirect 198.51.100.0/24' > "$checkRoot/etc/mvpn/limits.rows"
+PATH="$checkRoot/bin:$PATH" sh "$checkRoot/rules.sh" > "$checkRoot/rules.out" 2>&1
+check "a listed network is in the table that passes over the forwards" 'grep -q -x "ipfw -q table mvpnDirect add 198.51.100.0/24" "$checkRoot/rules.out"'
+check "the mesh network and the own subnet of this node are not forwarded" '[ "$( sed -n "s/^ipfw -q table mvpnMesh add //p" "$checkRoot/rules.out" | tr "\n" " " )" = "10.255.0.0/24 fc10::/64 10.20.0.0/24 " ] && [ "$( grep -c "^ipfw -q add 349 skipto 400 ip. from table(swan.) to table(mvpnMesh) out$" "$checkRoot/rules.out" )" = 2 ]'
+check "every other destination is forwarded, the subnet of another node among them" '! grep -q "10\.30\." "$checkRoot/rules.out" && [ "$( sed -n "s/^ipfw -q add \(3[456][0-9]\) \([a-z]*\) .*$/\1 \2/p" "$checkRoot/rules.out" | tr "\n" " " )" = "349 skipto 349 skipto 349 skipto 349 skipto 350 fwd 360 fwd " ] && grep -q -x "ipfw -q add 350 fwd tablearg ip4 from table(swan4) to any out" "$checkRoot/rules.out"'
 
 for inputName in MVPN_NAME MVPN_SSH_PORT MVPN_WAN_INTERFACE ; do
 	check "the host fragment without $inputName stops and names it" '! runFragment "$machineRoot/host/install/machine-mvpn.0.host.txt" MDCI_FILES_PATH="$checkRoot/files" $( printf "%s\n" MVPN_NAME=vpn.example.test MVPN_SSH_PORT=2222 MVPN_WAN_INTERFACE=wan | grep -v "^$inputName=" ) && grep -q "ERROR: $inputName is not set" "$checkRoot/run.out" && [ ! -s "$checkRoot/calls.log" ]'

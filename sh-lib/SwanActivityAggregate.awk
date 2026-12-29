@@ -2,21 +2,21 @@
 # shell function -- see that function's own header comment (in
 # SwanActivityProbe.include) for the full account-ranking spec this
 # implements. Invoked as:
-#   awk -F'\t' -v OFS='\t' -f "$SWAN_LIB_DIR/SwanActivityAggregate.awk" \
+#   awk -F'\t' -v OFS='\t' -f "$MVPN_LIB_DIR/SwanActivityAggregate.awk" \
 #     <daemon-merged.tsv> [transport-merged.tsv]
 #
-# First file (required), 8 columns: entry_node swan_id protocol family
+# First file (required), 8 columns: entry_node login_id protocol family
 # exit_node remote_host rx tx -- SwanActivityCapture.sh's own
 # daemon-state snapshot.
 # Second file (optional), three row shapes, all 5 tab-separated fields,
 # told apart by literal column 1 rather than column count (all three
 # happen to be 5 columns):
-#   swan_id transport remote_host remote_port bytes -- per-account
-#     packet-observed tuples (real, but never a valid swan_id is
+#   login_id transport remote_host remote_port bytes -- per-account
+#     packet-observed tuples (real, but never a valid login_id is
 #     literally "WAN_EXIT" or "CLIENT_TRAFFIC" -- account ids come from
 #     /usr/local/etc/vpnmanager/accounts/*.account.json, never either
 #     literal string).
-#   CLIENT_TRAFFIC swan_id protocol rx|tx bytes -- real, per-window,
+#   CLIENT_TRAFFIC login_id protocol rx|tx bytes -- real, per-window,
 #     direction-split per-account bytes tagged by which tunnel
 #     interface actually carried them (WireGuard/AmneziaWG/IKEv2), from
 #     SwanActivityTransportCapture.sh's own tunnel-side capture (see
@@ -108,7 +108,7 @@ $1 == "WAN_EXIT" {
 }
 {
 	if (NF < 5) next
-	# Real packet-observed row: swan_id transport remote_host
+	# Real packet-observed row: login_id transport remote_host
 	# remote_port bytes -- "bytes" itself is never used here (it
 	# collapses both directions onto one tuple, see that script's own
 	# header), only presence/distinctness feeds AGG_DIRECTIONS/

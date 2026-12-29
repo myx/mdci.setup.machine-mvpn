@@ -1,6 +1,6 @@
 #!/bin/sh
-# Puts the certificate certbot holds for this server where strongSwan reads it,
-# writes the certificate names into swanctl.conf, and reloads nginx and strongSwan.
+# Hands the certificate certbot holds for this server to mvpn-cert, which puts it
+# where strongSwan reads it and reloads strongSwan, and reloads nginx.
 # certbot runs it after a renewal, and the install after it wrote swanctl.conf.
 
 [ -z "${LC_ALL:-}" ] || { LANG="$LC_ALL" ; export LANG ; unset LC_ALL ; } ; LC_COLLATE=C ; export LC_COLLATE
@@ -10,25 +10,7 @@ set -e
 
 [ -s "/usr/local/etc/letsencrypt/live/$mvpnName/privkey.pem" ] || { echo "ERROR: certbot holds no key for $mvpnName" >&2 ; exit 1 ; }
 
-if [ -f /usr/local/etc/swanctl/swanctl.conf ] ; then
-	ln -sf "/usr/local/etc/letsencrypt/live/$mvpnName/privkey.pem" /usr/local/etc/swanctl/private/privkey.pem
-
-	# one file a certificate of the chain: strongSwan sends them all to the client
-	rm -f /usr/local/etc/swanctl/x509/*
-	awk -v filePrefix=/usr/local/etc/swanctl/x509/cert- -f "${0%/*}/mvpn-reload.awk" "/usr/local/etc/letsencrypt/live/$mvpnName/fullchain.pem"
-	certNames="$( cd /usr/local/etc/swanctl/x509 && [ -f cert-01 ] && printf '%s,' cert-* )" || { echo "ERROR: the chain certbot holds for $mvpnName has no certificate" >&2 ; exit 1 ; }
-
-	(
-		confTemp="$( mktemp /usr/local/etc/swanctl/swanctl.conf.XXXXXX )"
-		trap 'rm -f -- "$confTemp"' EXIT
-		sed -E "s|^([[:space:]]*)certs[[:space:]]*=[[:space:]]*cert-.*|\1certs = ${certNames%,}|" /usr/local/etc/swanctl/swanctl.conf > "$confTemp"
-		cat "$confTemp" > /usr/local/etc/swanctl/swanctl.conf
-	)
-fi
-
+# nginx first: a strongSwan that fails to reload must not leave nginx on the old certificate
 ! service nginx status > /dev/null 2>&1 || service nginx reload
 
-if [ -f /usr/local/etc/swanctl/swanctl.conf ] && service strongswan status > /dev/null 2>&1 ; then
-	swanctl --flush-certs
-	service strongswan reload
-fi
+"${0%/*}/mvpn-cert" "/usr/local/etc/letsencrypt/live/$mvpnName/privkey.pem" "/usr/local/etc/letsencrypt/live/$mvpnName/fullchain.pem"

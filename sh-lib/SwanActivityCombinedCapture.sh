@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# ssh-piped into one swan node by SwanActivityProbe.include's own
+# ssh-piped into one mvpn node by SwanActivityProbe.include's own
 # SwanActivityProbe function -- one connection running both
 # SwanActivityCapture.sh's (daemon-state) and
 # SwanActivityTransportCapture.sh's (transport-capture) bodies as two
 # backgrounded subshells, instead of two separate ssh connections. Not
 # deployed, not auto-run; needs a fresh human-owner go-ahead each
 # invocation. Both standalone scripts stay unchanged and still get piped
-# in on their own elsewhere (SwanRuntimeStatus; keeper-ndm.swan-activity-
-# watch.routine's own round-capture step) -- this file is only a third,
+# in on their own elsewhere (SwanRuntimeStatus) -- this file is only a third,
 # combined ssh payload for SwanActivityProbe's own call path.
 #
 # Each leg's body below is copied verbatim from its own standalone file
@@ -20,7 +19,7 @@
 # Demux contract: each leg's own stdout/stderr, exactly as it would have
 # produced standalone, is captured into its own temp file first (never
 # interleaved), then replayed between a
-# `###SWAN_COMBINED_<LEG>_<STREAM>_BEGIN/END###` sentinel pair once both
+# `###MVPN_COMBINED_<LEG>_<STREAM>_BEGIN/END###` sentinel pair once both
 # legs finish -- daemon leg's pair first, transport leg's second, on
 # both streams (neither leg ever emits a line starting with "###", so no
 # collision risk). SwanActivityProbe.include splits this single ssh
@@ -54,7 +53,7 @@ command -v perl >/dev/null 2>&1 || { echo "FLOW_CAPTURE_FAIL:no-perl" >&2; exit 
 WORKDIR=$(mktemp -d)
 trap 'rm -rf "$WORKDIR"' EXIT
 
-# --- account identity maps: pubkey -> swan_id (wg, awg), swan_id -> exit_node ---
+# --- account identity maps: pubkey -> login_id (wg, awg), login_id -> exit_node ---
 perl -MJSON::PP -e '
   my $dir = shift @ARGV;
   my $out = shift @ARGV;
@@ -161,7 +160,7 @@ if command -v awg >/dev/null 2>&1; then
 fi
 
 # --- IKEv2 (strongSwan) ---
-# EAP identity is normally the swan_id verbatim, but some client configs
+# EAP identity is normally the login_id verbatim, but some client configs
 # fall back to their own address as the IKE identity -- validate $id
 # against the known account-id set (exit.tsv) and drop the row entirely
 # rather than leak a raw IP as an "id".
@@ -222,14 +221,16 @@ CAPTURE_SECS="${1:-20}"
 
 OWN_WAN4=""
 OWN_WAN6=""
+SSH_PORT=""
+WG_PORT=""
 AWG_PORT=""
 case " $IFACES " in
   *" wan "*)
     OWN_WAN4=$(ifconfig wan 2>/dev/null | awk '/inet /{print $2; exit}')
     OWN_WAN6=$(ifconfig wan 2>/dev/null | awk '/inet6 /{ if ($2 !~ /^fe80/) { print $2; exit } }')
-    if [ -f /usr/local/etc/ipfw.rules ]; then
-      AWG_PORT=$(awk '/# AmneziaWG$/{ for (i=1;i<=NF;i++) if ($i=="me") { print $(i+1); exit } }' /usr/local/etc/ipfw.rules)
-    fi
+    [ ! -f /usr/local/etc/mvpn/machine.conf ] || SSH_PORT=$(sed -n 's/^mvpnSshPort=//p' /usr/local/etc/mvpn/machine.conf)
+    [ ! -f /usr/local/etc/mvpn/wireguard.conf ] || WG_PORT=$(sed -n 's/^mvpnWireguardPort=//p' /usr/local/etc/mvpn/wireguard.conf)
+    [ ! -f /usr/local/etc/mvpn/amneziawg.conf ] || AWG_PORT=$(sed -n 's/^mvpnAmneziawgPort=//p' /usr/local/etc/mvpn/amneziawg.conf)
     ;;
 esac
 
@@ -238,7 +239,7 @@ command -v perl >/dev/null 2>&1 || { echo "TRANSPORT_CAPTURE_FAIL:no-perl" >&2; 
 WORKDIR=$(mktemp -d)
 trap 'rm -rf "$WORKDIR"' EXIT
 
-# --- account identity maps: pubkey -> swan_id (wg, awg), known swan_ids ---
+# --- account identity maps: pubkey -> login_id (wg, awg), known login_ids ---
 perl -MJSON::PP -e '
   my $dir = shift @ARGV;
   my $out = shift @ARGV;
@@ -287,7 +288,7 @@ if [ -s "$WORKDIR/awg.priv.tsv" ] && command -v awg >/dev/null 2>&1; then
   done < "$WORKDIR/awg.priv.tsv"
 fi
 
-# --- tunnel-ip -> swan_id map, the join key the capture parse below uses ---
+# --- tunnel-ip -> login_id map, the join key the capture parse below uses ---
 : > "$WORKDIR/ip2id.tsv"
 
 if command -v wg >/dev/null 2>&1; then
@@ -352,8 +353,10 @@ for ifc in wg0 awg0 tap0 tap1; do
 done
 case " $IFACES " in
   *" wan "*)
-    WAN_EXCLUDE="tcp port 5127 or udp port 500 or udp port 4500 or udp port 40127 or proto 50 or port 655"
-    [ -n "$AWG_PORT" ] && WAN_EXCLUDE="$WAN_EXCLUDE or udp port $AWG_PORT"
+    WAN_EXCLUDE="udp port 500 or udp port 4500 or proto 50 or port 655"
+    [ -z "$SSH_PORT" ] || WAN_EXCLUDE="$WAN_EXCLUDE or tcp port $SSH_PORT"
+    [ -z "$WG_PORT" ] || WAN_EXCLUDE="$WAN_EXCLUDE or udp port $WG_PORT"
+    [ -z "$AWG_PORT" ] || WAN_EXCLUDE="$WAN_EXCLUDE or udp port $AWG_PORT"
     timeout "$CAPTURE_SECS" tcpdump -n -q -i wan "(ip or ip6) and not ($WAN_EXCLUDE)" > "$WORKDIR/wan.pkts" 2>"$WORKDIR/wan.pkts.err" &
     pids="$pids $!:wan.pkts"
     ;;
@@ -381,7 +384,7 @@ done
   my $mapFile = shift @ARGV;
   my %id;
   if (open(my $mf, "<", $mapFile)) {
-    while (<$mf>) { chomp; my ($ip, $swanid) = split /\t/; $id{$ip} = $swanid if defined $swanid; }
+    while (<$mf>) { chomp; my ($ip, $loginid) = split /\t/; $id{$ip} = $loginid if defined $loginid; }
     close $mf;
   }
   sub splitAddr {
@@ -401,22 +404,22 @@ done
     my $len = 0;
     if ($rest =~ /^tcp\s+(\d+)/) { $len = $1; }
     elsif ($rest =~ /length\s+(\d+)/) { $len = $1; }
-    my ($swanid, $remoteHost, $remotePort, $dir);
+    my ($loginid, $remoteHost, $remotePort, $dir);
     if (exists $id{$srcIp}) {
       # source is the account own tunnel address -- a packet arriving
       # from the peer, same direction sense as the daemon own rx counter
-      ($swanid, $remoteHost, $remotePort, $dir) = ($id{$srcIp}, $dstIp, $dstPort, "rx");
+      ($loginid, $remoteHost, $remotePort, $dir) = ($id{$srcIp}, $dstIp, $dstPort, "rx");
     } elsif (exists $id{$dstIp}) {
       # destination is the account own tunnel address -- a packet
       # heading toward the peer, same direction sense as the daemon own
       # tx counter
-      ($swanid, $remoteHost, $remotePort, $dir) = ($id{$dstIp}, $srcIp, $srcPort, "tx");
+      ($loginid, $remoteHost, $remotePort, $dir) = ($id{$dstIp}, $srcIp, $srcPort, "tx");
     } else {
       next; # not attributable to any known account -- e.g. tinc-mesh backbone traffic
     }
-    my $key = join("\t", $swanid, $transport, $remoteHost, $remotePort);
+    my $key = join("\t", $loginid, $transport, $remoteHost, $remotePort);
     $bytes{$key} += $len;
-    my $ckey = join("\t", $swanid, $proto, $dir);
+    my $ckey = join("\t", $loginid, $proto, $dir);
     $clientTraffic{$ckey} += $len;
   }
   for my $key (sort keys %bytes) {
@@ -471,16 +474,16 @@ _swanTransportPid=$!
 wait "$_swanDaemonPid" 2>/dev/null || true
 wait "$_swanTransportPid" 2>/dev/null || true
 
-echo "###SWAN_COMBINED_DAEMON_STDOUT_BEGIN###"
+echo "###MVPN_COMBINED_DAEMON_STDOUT_BEGIN###"
 cat "$_swanCombinedWorkDir/daemon.out"
-echo "###SWAN_COMBINED_DAEMON_STDOUT_END###"
-echo "###SWAN_COMBINED_TRANSPORT_STDOUT_BEGIN###"
+echo "###MVPN_COMBINED_DAEMON_STDOUT_END###"
+echo "###MVPN_COMBINED_TRANSPORT_STDOUT_BEGIN###"
 cat "$_swanCombinedWorkDir/transport.out"
-echo "###SWAN_COMBINED_TRANSPORT_STDOUT_END###"
+echo "###MVPN_COMBINED_TRANSPORT_STDOUT_END###"
 
-echo "###SWAN_COMBINED_DAEMON_STDERR_BEGIN###" >&2
+echo "###MVPN_COMBINED_DAEMON_STDERR_BEGIN###" >&2
 cat "$_swanCombinedWorkDir/daemon.err" >&2
-echo "###SWAN_COMBINED_DAEMON_STDERR_END###" >&2
-echo "###SWAN_COMBINED_TRANSPORT_STDERR_BEGIN###" >&2
+echo "###MVPN_COMBINED_DAEMON_STDERR_END###" >&2
+echo "###MVPN_COMBINED_TRANSPORT_STDERR_BEGIN###" >&2
 cat "$_swanCombinedWorkDir/transport.err" >&2
-echo "###SWAN_COMBINED_TRANSPORT_STDERR_END###" >&2
+echo "###MVPN_COMBINED_TRANSPORT_STDERR_END###" >&2

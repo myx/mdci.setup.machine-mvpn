@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ssh-piped into one swan node -- by SwanActivityProbe.include (alongside
+# ssh-piped into one mvpn node -- by SwanActivityProbe.include (alongside
 # SwanActivityCapture.sh) and by SwanActivityCombinedCapture.sh. Not
 # deployed, not auto-run; needs a fresh human-owner go-ahead each
 # invocation.
@@ -11,9 +11,9 @@
 # of SwanActivityCapture.sh's own instantaneous daemon-state read (which
 # structurally yields exactly 1 host/1 flow per active tunnel).
 #
-# Account attribution (tunnel IP -> swan_id) is a derived join key here,
-# never a freestanding credential, per ncz/infra/accounts-ncz/MAGIC.md
-# ("never by tunnel IP alone") -- WireGuard/AmneziaWG via exact pubkey
+# Account attribution (tunnel IP -> login_id) is a derived join key here,
+# never a freestanding credential: an account is never named by its
+# tunnel IP alone -- WireGuard/AmneziaWG via exact pubkey
 # match against wg/awg show <iface> dump's own AllowedIPs; IKEv2 via
 # swanctl --list-sas's own virtual-IP list, validated against the real
 # account-id set before being trusted. A packet resolving through
@@ -30,11 +30,12 @@
 # each packet is this node's own `wan` address (a reliable test, not a
 # guess, since NAT guarantees this node is one real endpoint). The
 # capture filter excludes this node's own CLIENT-ENTRANCE traffic
-# (WG/IKEv2/AWG terminating here), management ssh (port 5127), and its
+# (WG/IKEv2/AWG terminating here), management ssh, and its
 # own tinc-mesh backbone (tcp+udp port 655 both v4/v6 -- omitting this
 # let mesh chatter dominate and contaminate "By Protocol"'s WAN-EXIT
-# figures; confirmed live, now fixed) plus its own live AmneziaWG port
-# (read from /usr/local/etc/ipfw.rules, never hardcoded).
+# figures; confirmed live, now fixed). The ssh, WireGuard and AmneziaWG
+# ports are read from the settings files the install writes in
+# /usr/local/etc/mvpn/; a port the host has no file for is not excluded.
 #
 # Per-account output is already reduced to one line per distinct
 # (account, transport, remote-host, remote-port) tuple, and per-protocol
@@ -47,7 +48,7 @@
 #
 # Emits, per distinct (account, transport, remote-host, remote-port)
 # tuple actually observed this window:
-#   <swan_id>\t<transport>\t<remote_host>\t<remote_port>\t<bytes>
+#   <login_id>\t<transport>\t<remote_host>\t<remote_port>\t<bytes>
 # transport: tcp | udp | other. bytes: payload bytes, both directions
 #   collapsed onto the tuple -- feeds only "Most Hosts"/"Most Flows"
 #   presence/distinctness, never a direction-split total.
@@ -61,7 +62,7 @@
 # interfaces this window -- tagged by which interface produced it before
 # the four are merged for parsing, since a merged packet line otherwise
 # carries no trace of its own interface:
-#   CLIENT_TRAFFIC\t<swan_id>\t<protocol>\t<rx|tx>\t<bytes>
+#   CLIENT_TRAFFIC\t<login_id>\t<protocol>\t<rx|tx>\t<bytes>
 # protocol: WireGuard | AmneziaWG | IKEv2. direction: rx when the
 #   account's own tunnel address is the packet's source (arriving from
 #   the peer), tx when it's the destination (heading to the peer) --
@@ -88,17 +89,16 @@ CAPTURE_SECS="${1:-20}"
 # when `wan` isn't present (case-gated at every use site) ---
 OWN_WAN4=""
 OWN_WAN6=""
+SSH_PORT=""
+WG_PORT=""
 AWG_PORT=""
 case " $IFACES " in
   *" wan "*)
     OWN_WAN4=$(ifconfig wan 2>/dev/null | awk '/inet /{print $2; exit}')
     OWN_WAN6=$(ifconfig wan 2>/dev/null | awk '/inet6 /{ if ($2 !~ /^fe80/) { print $2; exit } }')
-    # SWAN_AWG_PORT is a per-node project.inf value already resolved
-    # into this node's own live ipfw.rules by install time -- read it
-    # back rather than guessing or hardcoding one node's value.
-    if [ -f /usr/local/etc/ipfw.rules ]; then
-      AWG_PORT=$(awk '/# AmneziaWG$/{ for (i=1;i<=NF;i++) if ($i=="me") { print $(i+1); exit } }' /usr/local/etc/ipfw.rules)
-    fi
+    [ ! -f /usr/local/etc/mvpn/machine.conf ] || SSH_PORT=$(sed -n 's/^mvpnSshPort=//p' /usr/local/etc/mvpn/machine.conf)
+    [ ! -f /usr/local/etc/mvpn/wireguard.conf ] || WG_PORT=$(sed -n 's/^mvpnWireguardPort=//p' /usr/local/etc/mvpn/wireguard.conf)
+    [ ! -f /usr/local/etc/mvpn/amneziawg.conf ] || AWG_PORT=$(sed -n 's/^mvpnAmneziawgPort=//p' /usr/local/etc/mvpn/amneziawg.conf)
     ;;
 esac
 
@@ -107,7 +107,7 @@ command -v perl >/dev/null 2>&1 || { echo "TRANSPORT_CAPTURE_FAIL:no-perl" >&2; 
 WORKDIR=$(mktemp -d)
 trap 'rm -rf "$WORKDIR"' EXIT
 
-# --- account identity maps: pubkey -> swan_id (wg, awg), known swan_ids ---
+# --- account identity maps: pubkey -> login_id (wg, awg), known login_ids ---
 perl -MJSON::PP -e '
   my $dir = shift @ARGV;
   my $out = shift @ARGV;
@@ -156,7 +156,7 @@ if [ -s "$WORKDIR/awg.priv.tsv" ] && command -v awg >/dev/null 2>&1; then
   done < "$WORKDIR/awg.priv.tsv"
 fi
 
-# --- tunnel-ip -> swan_id map, the join key the capture parse below uses ---
+# --- tunnel-ip -> login_id map, the join key the capture parse below uses ---
 : > "$WORKDIR/ip2id.tsv"
 
 if command -v wg >/dev/null 2>&1; then
@@ -224,8 +224,10 @@ done
 # captures above (not instead of).
 case " $IFACES " in
   *" wan "*)
-    WAN_EXCLUDE="tcp port 5127 or udp port 500 or udp port 4500 or udp port 40127 or proto 50 or port 655"
-    [ -n "$AWG_PORT" ] && WAN_EXCLUDE="$WAN_EXCLUDE or udp port $AWG_PORT"
+    WAN_EXCLUDE="udp port 500 or udp port 4500 or proto 50 or port 655"
+    [ -z "$SSH_PORT" ] || WAN_EXCLUDE="$WAN_EXCLUDE or tcp port $SSH_PORT"
+    [ -z "$WG_PORT" ] || WAN_EXCLUDE="$WAN_EXCLUDE or udp port $WG_PORT"
+    [ -z "$AWG_PORT" ] || WAN_EXCLUDE="$WAN_EXCLUDE or udp port $AWG_PORT"
     timeout "$CAPTURE_SECS" tcpdump -n -q -i wan "(ip or ip6) and not ($WAN_EXCLUDE)" > "$WORKDIR/wan.pkts" 2>"$WORKDIR/wan.pkts.err" &
     pids="$pids $!:wan.pkts"
     ;;
@@ -256,7 +258,7 @@ done
   my $mapFile = shift @ARGV;
   my %id;
   if (open(my $mf, "<", $mapFile)) {
-    while (<$mf>) { chomp; my ($ip, $swanid) = split /\t/; $id{$ip} = $swanid if defined $swanid; }
+    while (<$mf>) { chomp; my ($ip, $loginid) = split /\t/; $id{$ip} = $loginid if defined $loginid; }
     close $mf;
   }
   sub splitAddr {
@@ -281,22 +283,22 @@ done
     my $len = 0;
     if ($rest =~ /^tcp\s+(\d+)/) { $len = $1; }
     elsif ($rest =~ /length\s+(\d+)/) { $len = $1; }
-    my ($swanid, $remoteHost, $remotePort, $dir);
+    my ($loginid, $remoteHost, $remotePort, $dir);
     if (exists $id{$srcIp}) {
       # source is the account own tunnel address -- a packet arriving
       # from the peer, same direction sense as the daemon own rx counter
-      ($swanid, $remoteHost, $remotePort, $dir) = ($id{$srcIp}, $dstIp, $dstPort, "rx");
+      ($loginid, $remoteHost, $remotePort, $dir) = ($id{$srcIp}, $dstIp, $dstPort, "rx");
     } elsif (exists $id{$dstIp}) {
       # destination is the account own tunnel address -- a packet
       # heading toward the peer, same direction sense as the daemon own
       # tx counter
-      ($swanid, $remoteHost, $remotePort, $dir) = ($id{$dstIp}, $srcIp, $srcPort, "tx");
+      ($loginid, $remoteHost, $remotePort, $dir) = ($id{$dstIp}, $srcIp, $srcPort, "tx");
     } else {
       next; # not attributable to any known account -- e.g. tinc-mesh backbone traffic
     }
-    my $key = join("\t", $swanid, $transport, $remoteHost, $remotePort);
+    my $key = join("\t", $loginid, $transport, $remoteHost, $remotePort);
     $bytes{$key} += $len;
-    my $ckey = join("\t", $swanid, $proto, $dir);
+    my $ckey = join("\t", $loginid, $proto, $dir);
     $clientTraffic{$ckey} += $len;
   }
   for my $key (sort keys %bytes) {

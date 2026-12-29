@@ -2,7 +2,7 @@
 # shell function -- its "Most Hosts" section, reducing one account's own
 # space-separated list of actually observed hosts (AGG_DIRECTIONS's own
 # 4th field) into per-network-prefix frequency counts. Invoked as:
-#   awk -v hosts="<space-separated host list>" -f "$SWAN_LIB_DIR/SwanActivityHostPrefix.awk"
+#   awk -v hosts="<space-separated host list>" -f "$MVPN_LIB_DIR/SwanActivityHostPrefix.awk"
 #
 # IPv4 host -> its /16 ("A.B.0.0/16"); IPv6 host (contains ":") -> its
 # /56 -- the first 3 colon-groups in full (48 bits) plus the top 8 bits

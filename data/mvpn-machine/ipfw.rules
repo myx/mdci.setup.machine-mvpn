@@ -62,6 +62,11 @@ ${fwcmd} add 300 allow ip6 from any to any via "$mvpnWanInterface"
 # 349 what a login with an exit node sends to a direct network leaves from this server
 ${fwcmd} add 349 skipto 400 ip4 from 'table(swan4)' to 'table(mvpnDirect)' out
 ${fwcmd} add 349 skipto 400 ip6 from 'table(swan6)' to 'table(mvpnDirect)' out
+# and to the mesh of this node, or to its own subnet there: mvpn-mesh fills the table again when it applies a list
+${fwcmd} table mvpnMesh create type addr
+/usr/local/sbin/mvpn-mesh-table
+${fwcmd} add 349 skipto 400 ip4 from 'table(swan4)' to 'table(mvpnMesh)' out
+${fwcmd} add 349 skipto 400 ip6 from 'table(swan6)' to 'table(mvpnMesh)' out
 
 # 350 forwards the application keeps in the two tables
 ${fwcmd} add 350 fwd tablearg ip4 from 'table(swan4)' to any out

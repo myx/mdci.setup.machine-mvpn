@@ -3,8 +3,8 @@
 # RADIUS goes first: the application reloads it through its hook, and a reload must find a running process
 service radiusd restart
 
-# a firewall loaded by an earlier install holds no rule of the direct networks, or none of the login limits either
-ipfw list 349 > /dev/null 2>&1 || service ipfw restart < /dev/null > /dev/null 2>&1
+# a firewall loaded by an earlier install holds no rule of the direct networks, no table mvpnMesh, or none of the login limits
+ipfw list 349 > /dev/null 2>&1 && ipfw table mvpnMesh info > /dev/null 2>&1 || service ipfw restart < /dev/null > /dev/null 2>&1
 
 /usr/local/sbin/vpnmanager-upgrade
 

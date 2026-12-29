@@ -1,7 +1,7 @@
 # Extracted from SwanActivityProbe.include's own SwanActivityReportFormat()
 # shell function -- its _swanActivityFmtBytes() namespaced helper.
 # Invoked as:
-#   awk -v b="<bytes>" -f "$SWAN_LIB_DIR/SwanActivityFmtBytes.awk"
+#   awk -v b="<bytes>" -f "$MVPN_LIB_DIR/SwanActivityFmtBytes.awk"
 # Formats a byte count as "<N.N> <unit>", stepping B -> KB -> MB -> GB -> TB.
 BEGIN {
 	split("B KB MB GB TB", u, " ")

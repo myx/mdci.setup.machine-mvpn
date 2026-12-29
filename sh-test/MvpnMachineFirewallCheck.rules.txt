@@ -26,7 +26,9 @@ ipfw -q add 311 allow ip6 from any to fd00:1::/80
 ipfw -q add 312 allow ip6 from any to fd00:2::/80
 ipfw -q add 348 count ip from 10.2.0.0/16 to any out // swan-awg-total-traffic
 ipfw -q add 349 skipto 400 ip4 from table(swan4) to table(mvpnDirect) out
+ipfw -q add 349 skipto 400 ip4 from table(swan4) to table(mvpnMesh) out
 ipfw -q add 349 skipto 400 ip6 from table(swan6) to table(mvpnDirect) out
+ipfw -q add 349 skipto 400 ip6 from table(swan6) to table(mvpnMesh) out
 ipfw -q add 350 fwd tablearg ip4 from table(swan4) to any out
 ipfw -q add 360 fwd tablearg ip6 from table(swan6) to any out
 ipfw -q add 400 nat 1 ip from any to any in recv wan
@@ -51,6 +53,7 @@ ipfw -q add 900 nat 1 ip from any to any out via wan
 ipfw -q add 901 allow ip from any to any
 ipfw -q nat 1 config log if wan same_ports unreg_only reset
 ipfw -q table mvpnDirect create type addr
+ipfw -q table mvpnMesh create type addr
 ipfw -q table mvpnNoInternet create type addr
 ipfw -q table mvpnNoLan create type addr
 ipfw -q table mvpnNoNodes create type addr
@@ -65,4 +68,5 @@ ipfw -q table mvpnPrivate add fe80::/10
 ipfw -q table mvpnPrivate create type addr
 ipfw -q table swan4 create type addr valtype ipv4
 ipfw -q table swan6 create type addr valtype ipv6
+ipfw -qf table mvpnMesh flush
 ipfw disable one_pass

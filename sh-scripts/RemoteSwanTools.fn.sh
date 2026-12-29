@@ -20,10 +20,10 @@ RemoteSwanTools(){
 	type Parallel >/dev/null 2>&1 || \
 		. "$( myx.common which lib/parallel )"
 
-	local SWAN_LIB_DIR="$MMDAPP/source/myx/mdci-packages-myx/setup.machine-mvpn/sh-lib"
+	local MVPN_LIB_DIR="$MMDAPP/source/myx/mdci-packages-myx/setup.machine-mvpn/sh-lib"
 
-	type SwanActivityProbe >/dev/null 2>&1 || . "$SWAN_LIB_DIR/SwanActivityProbe.include"
-	type SwanTorrentDetect >/dev/null 2>&1 || . "$SWAN_LIB_DIR/SwanTorrentDetect.include"
+	type SwanActivityProbe >/dev/null 2>&1 || . "$MVPN_LIB_DIR/SwanActivityProbe.include"
+	type SwanTorrentDetect >/dev/null 2>&1 || . "$MVPN_LIB_DIR/SwanTorrentDetect.include"
 	# Sourced here, unconditionally alongside the two above, rather than
 	# lazily inside SwanTorrentDetect/SwanActivityProbe's own --monitor
 	# branch: both of those functions set their own `trap ... RETURN`
@@ -33,7 +33,7 @@ RemoteSwanTools(){
 	# an already-trapped function deletes $workDir mid-run. Sourcing here
 	# instead, before either function's own trap exists, avoids that
 	# entirely.
-	type SwanMonitorNextRound >/dev/null 2>&1 || . "$SWAN_LIB_DIR/SwanMonitorState.include"
+	type SwanMonitorNextRound >/dev/null 2>&1 || . "$MVPN_LIB_DIR/SwanMonitorState.include"
 
 	# The subcommand no longer has to be the literal first argument: a
 	# selector flag (or --select-from-env) is allowed to come first too,
@@ -233,25 +233,25 @@ RemoteSwanTools(){
 
 	case "$subCommand" in
 		--activity-probe)
-			SwanActivityProbe "$SWAN_LIB_DIR" "$probeTime" false "$taskList" "$activityMonitorArg"
+			SwanActivityProbe "$MVPN_LIB_DIR" "$probeTime" false "$taskList" "$activityMonitorArg"
 		;;
 		--activity-probe-report)
-			SwanActivityProbe "$SWAN_LIB_DIR" "$probeTime" true "$taskList" "$activityMonitorArg" $reportArgs
+			SwanActivityProbe "$MVPN_LIB_DIR" "$probeTime" true "$taskList" "$activityMonitorArg" $reportArgs
 		;;
 		--torrent-detect)
 			# $reportArgs is always empty here -- --top is rejected above
 			# for any non-"-report" subcommand, so this branch never needs
 			# it.
-			SwanTorrentDetect "$SWAN_LIB_DIR" "$probeTime" false "$taskList" $torrentMonitorArgs
+			SwanTorrentDetect "$MVPN_LIB_DIR" "$probeTime" false "$taskList" $torrentMonitorArgs
 		;;
 		--torrent-detect-report)
-			SwanTorrentDetect "$SWAN_LIB_DIR" "$probeTime" true "$taskList" $reportArgs $torrentMonitorArgs
+			SwanTorrentDetect "$MVPN_LIB_DIR" "$probeTime" true "$taskList" $reportArgs $torrentMonitorArgs
 		;;
 		--runtime-status)
-			SwanRuntimeStatus "$SWAN_LIB_DIR" "$probeTime" false "$taskList"
+			SwanRuntimeStatus "$MVPN_LIB_DIR" "$probeTime" false "$taskList"
 		;;
 		--runtime-status-report)
-			SwanRuntimeStatus "$SWAN_LIB_DIR" "$probeTime" true "$taskList" $reportArgs
+			SwanRuntimeStatus "$MVPN_LIB_DIR" "$probeTime" true "$taskList" $reportArgs
 		;;
 	esac
 }

@@ -9,17 +9,15 @@
 
 ##  Summary:
 
-		Unified swan-mesh diagnostic tool covering three independent data
-		sources against every selected swan-node project, over ssh:
+		Unified mvpn-mesh diagnostic tool covering three independent data
+		sources against every selected mvpn-node project, over ssh:
 		general-purpose account-activity probing (WireGuard/AmneziaWG/
 		IKEv2 daemon state via `SwanActivityCapture.sh`, plus a real
 		timed packet-observation window via
 		`SwanActivityTransportCapture.sh`), the same daemon-state-only
 		read with no timed window at all (`--runtime-status[-report]`), and
 		BitTorrent/DHT-detection probing (via `SwanTorrentDetectCapture.sh`).
-		Renamed and consolidated from the earlier activity-only
-		`RemoteSwanActivityReport.fn.sh`, which covered the first
-		capability alone. Direct execution only -- run by full path, e.g.
+		Direct execution only -- run by full path, e.g.
 		`/full/path/sh-scripts/RemoteSwanTools.fn.sh <args>`. Sourcing this
 		file only defines the function, matching the rest of the
 		myx.distro-{source|deploy|system} `sh-scripts/*.fn.sh` family; it
@@ -34,21 +32,13 @@
 		internal loop; repeated invocation (an external cron/agent loop
 		calling this tool again and again) is what accumulates history
 		across rounds. Without `--monitor`, this remains fully stateless as
-		before. It is unrelated to, and not invoked by,
-		`keeper-ndm.swan-activity-watch.routine` or
-		`keeper-ndm.swan-torrent-watch.routine`, which each run their own
-		recurring, gated, multi-round procedure directly against the
-		underlying `SwanActivityCapture.sh` / `SwanActivityTransportCapture.sh` / `SwanTorrentDetectCapture.sh` remote scripts, and the same
-		`SwanActivityProbe.include`/`SwanTorrentDetect.include` local
-		functions (`SwanActivityAggregate`/`SwanActivityReportFormat`/
-		`SwanTorrentReportFormat`) this tool calls -- never through this
-		driver.
+		before.
 
 		`--torrent-detect[-report]`'s output is keyed by resolved account
 		id (never a bare tunnel IP -- a real bug this pass found and
 		fixed live: `SwanTorrentDetectCapture.sh` now resolves every
-		confirmed tunnel IP to its swan_id via WG/AWG public-key match or
-		IKEv2 EAP identity, on the swan node itself, before ever emitting
+		confirmed tunnel IP to its login_id via WG/AWG public-key match or
+		IKEv2 EAP identity, on the mvpn node itself, before ever emitting
 		a row; an IP that doesn't resolve to a known account is dropped,
 		never reported bare).
 
@@ -67,7 +57,7 @@
 
 		--activity-probe
 			Captures a general-purpose account-activity snapshot from
-			every selected swan-node project -- both the instantaneous
+			every selected mvpn-node project -- both the instantaneous
 			daemon-state read (`SwanActivityCapture.sh`) and a real,
 			timed packet-observation window (`SwanActivityTransportCapture.sh`), run concurrently per node -- aggregates it
 			locally (reconciling per-account host/flow counts against the
@@ -83,7 +73,7 @@
 
 		--runtime-status
 			Readily-available counters, NOT a timed probe: captures only
-			the instantaneous daemon-state read (`SwanActivityCapture.sh`) from every selected swan-node project -- no
+			the instantaneous daemon-state read (`SwanActivityCapture.sh`) from every selected mvpn-node project -- no
 			`SwanActivityTransportCapture.sh` leg, no tcpdump window of
 			any kind -- aggregates it locally, and prints the same raw
 			aggregate rows `--activity-probe` does. A distinct, cheaper
@@ -100,7 +90,7 @@
 
 		--torrent-detect
 			Captures a DHT-detection snapshot from every selected
-			swan-node project, groups it locally by resolved account id,
+			mvpn-node project, groups it locally by resolved account id,
 			and prints the raw `<account_id>\t<probe-timestamp-utc>\t
 			<hashes_csv>\t<tunnel_ip>\t<node>\t<method>` rows to stdout
 			(`<method>` is "WG key match", "AWG key match", or "IKEv2 EAP
@@ -115,10 +105,9 @@
 		--probe-time <secs>
 			Default: 45. For `--torrent-detect[-report]`: the per-node
 			tcpdump capture-duration window (was hardcoded 50s before this
-			reformat; `keeper-ndm.swan-torrent-watch.routine`'s own bare
-			invocation of `SwanTorrentDetectCapture.sh`, with no argument,
-			still defaults to 50s, unaffected by this driver's own
-			default). For `--activity-probe[-report]`: the per-node
+			reformat; a bare invocation of
+			`SwanTorrentDetectCapture.sh`, with no argument, still defaults
+			to 50s, unaffected by this driver's own default). For `--activity-probe[-report]`: the per-node
 			tcpdump capture-duration window for its real
 			packet-observation leg (`SwanActivityTransportCapture.sh`)
 			only -- NOT an ssh ConnectTimeout (each node's own single ssh
@@ -150,7 +139,7 @@
 			command with `--select-from-env`. See `ListDistroProjects.fn.sh
 			--help` for the full selector vocabulary. This also works with
 			a selector flag arriving *before* the subcommand (e.g.
-			`--select-merged-keywords swan --activity-probe`) -- the
+			`--select-merged-keywords mvpn --activity-probe`) -- the
 			selector flag is recognized first, round-trips through
 			`ListDistroProjects` the same way, and the subcommand is picked
 			up once the selection comes back via `--select-from-env`.
@@ -167,7 +156,7 @@
 			separately capped at 8 with its own `_..._` marker). Does NOT
 			apply to that same report's "# By Protocol" section, which is
 			always exactly 8 fixed lines, not a ranked/truncatable list;
-			the number of tunnel-IP rows for `--torrent-detect-report`
+			the number of account rows for `--torrent-detect-report`
 			(default: no cap -- applied by this tool itself, since
 			`SwanTorrentReportFormat` has no length-cap concept of
 			its own; no `_..._` marker for that subcommand).
@@ -245,28 +234,21 @@
 			small local state directory and prunes old rounds by date; see
 			`--monitor-retention-days` below and each capability's own
 			state shape. Own, isolated state directory per capability --
-			never shared with the other capability, and never the same
-			files `keeper-ndm.swan-torrent-watch.routine`'s/`keeper-ndm.swan-
-			activity-watch.routine`'s own live agent-driven sweeps use
-			(same parent directory, own subdirectory: `script-monitor/`).
+			never shared with the other capability.
 
 			`--torrent-detect[-report] --monitor`: merges this round's
-			tunnel-IP rows into `.../keeper-ndm.swan-torrent-watch/
-			script-monitor/account-table.tsv` (union of hashes per IP,
-			last-seen timestamp updated only for IPs confirmed this
+			account rows into
+			`.local/temp/setup.machine-mvpn/torrent-monitor/account-table.tsv` (union of hashes per account,
+			last-seen timestamp updated only for accounts confirmed this
 			round), advances `dht-report-count`, and saves this round's
 			own raw output under `round-<N>/` with a `DONE` marker.
-			Deliberately keyed by tunnel IP, NOT a resolved account id --
-			same identity-resolution limitation as the base capability
-			(see above); never conflated with the routine's own
-			account-id-keyed `account-table.tsv`.
+			Keyed by resolved account id, as the base capability is.
 
 			`--activity-probe[-report] --monitor`: saves this round's own
-			aggregate output under `.../keeper-ndm.swan-activity-watch/
-			script-monitor/round-<N>/` with a `DONE` marker, and advances
-			`round-count`. No cross-round merge -- this capability's own
-			routine deliberately scores every ranking from one probe's
-			own snapshot alone, with no cross-round accumulation of any
+			aggregate output under
+			`.local/temp/setup.machine-mvpn/activity-monitor/round-<N>/` with a `DONE` marker, and advances
+			`round-count`. No cross-round merge -- every ranking is scored
+			from one probe's own snapshot alone, with no cross-round accumulation of any
 			kind; `--monitor` here only adds persisted history + pruning,
 			never a running account/session table.
 
@@ -280,7 +262,7 @@
 
 ##  Notes:
 
-		Every swan-node project selected must carry a `deploy-ssh-target:`
+		Every mvpn-node project selected must carry a `deploy-ssh-target:`
 		Provides entry (host:port) -- projects without one are silently
 		excluded from the task list, not reported as an error.
 
@@ -304,33 +286,33 @@
 
 ##  Examples:
 
-		# Activity report on every swan node reachable from the merged "swan" keyword
-		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --activity-probe-report --select-merged-keywords swan`
+		# Activity report on every mvpn node reachable from the merged "mvpn" keyword
+		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --activity-probe-report --select-merged-keywords mvpn`
 
 		# Same, selector flag typed first -- subcommand ordering is flexible
-		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --select-merged-keywords swan --activity-probe-report`
+		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --select-merged-keywords mvpn --activity-probe-report`
 
 		# Same, top 10 per section, plain text, traffic section only
-		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --select-merged-keywords swan --activity-probe-report --top 10 --format text --skip-directions --skip-connections`
+		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --select-merged-keywords mvpn --activity-probe-report --top 10 --format text --skip-directions --skip-connections`
 
 		# Same, with Most Hosts's own nested per-network-prefix breakdown
-		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --select-merged-keywords swan --activity-probe-report --detail`
+		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --select-merged-keywords mvpn --activity-probe-report --detail`
 
 		# Fast daemon-state-only status report, no timed capture window
-		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --runtime-status-report --select-merged-keywords swan`
+		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --runtime-status-report --select-merged-keywords mvpn`
 
 		# Raw activity aggregate rows, 20s ssh ConnectTimeout
-		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --activity-probe --probe-time 20 --select-merged-keywords swan`
+		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --activity-probe --probe-time 20 --select-merged-keywords mvpn`
 
 		# DHT-detection report, 60s capture window per node
-		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --torrent-detect-report --probe-time 60 --select-merged-keywords swan`
+		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --torrent-detect-report --probe-time 60 --select-merged-keywords mvpn`
 
 		# Raw DHT-detection rows (resolved account ids, plus tunnel_ip/node/method)
-		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --torrent-detect --select-merged-keywords swan`
+		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --torrent-detect --select-merged-keywords mvpn`
 
 		# One probe, persisted/resumed against local state, 7-day round retention
 		# (repeat this same call on a cron/agent loop to accumulate history)
-		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --torrent-detect --monitor --monitor-retention-days 7 --select-merged-keywords swan`
+		`/full/path/sh-scripts/RemoteSwanTools.fn.sh --torrent-detect --monitor --monitor-retention-days 7 --select-merged-keywords mvpn`
 
 		# Inside a console where MDSC_SELECT_PROJECTS is already set
 		`RemoteSwanTools --activity-probe-report --select-from-env`

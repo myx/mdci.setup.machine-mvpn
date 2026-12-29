@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 
 [ -n "${MVPN_NAME:-}" ] || { echo "ERROR: MVPN_NAME is not set in the instance project" >&2 ; exit 1 ; }
+[ -n "${MVPN_PORTAL_ADDRESSES:-}" ] || { echo "ERROR: MVPN_PORTAL_ADDRESSES is not set in the instance project: the addresses the portal reaches the manager from" >&2 ; exit 1 ; }
+# the words go into nginx.conf as they stand, so one holds nothing but an address or a network
+case "$MVPN_PORTAL_ADDRESSES" in
+	(*[!0-9A-Fa-f.:/[:space:]]*) echo "ERROR: MVPN_PORTAL_ADDRESSES holds a word that is no address and no network: $MVPN_PORTAL_ADDRESSES" >&2 ; exit 1 ;;
+esac
+portalAllow=""
+for portalAddress in $MVPN_PORTAL_ADDRESSES ; do
+	portalAllow="$portalAllow${portalAllow:+ }allow $portalAddress;"
+done
 
 # nginx fronts the application socket under the certificate certbot holds for the server name
 (
 	confTemp="$( mktemp /usr/local/etc/nginx/nginx.conf.XXXXXX )"
 	trap 'rm -f -- "$confTemp"' EXIT
-	sed "s|@MVPN_NAME@|$MVPN_NAME|g" "$MDCI_FILES_PATH/mvpn-machine/nginx.conf" > "$confTemp"
+	sed -e "s|@MVPN_NAME@|$MVPN_NAME|g" -e "s|@MVPN_PORTAL_ALLOW@|$portalAllow|" "$MDCI_FILES_PATH/mvpn-machine/nginx.conf" > "$confTemp"
+	nginx -t -c "$confTemp" || { echo "ERROR: nginx refuses the new configuration, so nginx.conf stays as it is: check the words of MVPN_PORTAL_ADDRESSES" >&2 ; exit 1 ; }
 	[ -f /usr/local/etc/nginx/nginx.conf ] || : > /usr/local/etc/nginx/nginx.conf
 	cat "$confTemp" > /usr/local/etc/nginx/nginx.conf
 )

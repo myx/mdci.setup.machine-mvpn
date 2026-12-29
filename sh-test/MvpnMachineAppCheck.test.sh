@@ -18,6 +18,7 @@ printf '%s\n' '#!/bin/sh' "[ -f \"$checkRoot/has-user\" ]" > "$checkRoot/bin/id"
 for stubName in sysrc myx.common chgrp chown pw ; do
 	printf '%s\n' '#!/bin/sh' "echo \"$stubName \$*\" >> \"$checkRoot/calls.log\"" > "$checkRoot/bin/$stubName"
 done
+printf '%s\n' '#!/bin/sh' 'exec python3 "$@"' > "$checkRoot/bin/python3.12"
 chmod +x "$checkRoot/bin"/*
 failCount=0
 
