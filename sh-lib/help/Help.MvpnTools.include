@@ -1,0 +1,12 @@
+
+echo "📘 syntax: MvpnTools.fn.sh --activity-probe [--probe-time <secs>] [--monitor [--monitor-retention-days <N>]] --select-from-env" >&2
+echo "📘 syntax: MvpnTools.fn.sh --activity-probe [--probe-time <secs>] <ListDistroProjects-selector-flag>..." >&2
+echo "📘 syntax: MvpnTools.fn.sh --activity-probe-report [--probe-time <secs>] [--top <N>] [--format md|text] [--detail] [--skip-directions] [--skip-connections] [--skip-traffic] [--skip-protocol] [--monitor [--monitor-retention-days <N>]] --select-from-env" >&2
+echo "📘 syntax: MvpnTools.fn.sh --torrent-detect [--probe-time <secs>] [--monitor [--monitor-retention-days <N>]] --select-from-env" >&2
+echo "📘 syntax: MvpnTools.fn.sh --torrent-detect-report [--probe-time <secs>] [--top <N>] [--monitor [--monitor-retention-days <N>]] --select-from-env" >&2
+echo "📘 syntax: MvpnTools.fn.sh --runtime-status [--probe-time <secs>] --select-from-env" >&2
+echo "📘 syntax: MvpnTools.fn.sh --runtime-status-report [--probe-time <secs>] [--top <N>] [--format md|text] [--detail] [--skip-directions] [--skip-connections] [--skip-traffic] [--skip-protocol] --select-from-env" >&2
+echo "📘 syntax: MvpnTools.fn.sh [--help]" >&2
+if [ "$1" = "--help" ]; then
+	myx.common lib/catMarkdown "$MMDAPP/source/myx/mdci-packages-myx/setup.machine-mvpn/sh-lib/help/Help.MvpnTools.help.md" >&2
+fi

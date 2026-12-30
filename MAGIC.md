@@ -52,7 +52,7 @@ Maintainer notes. Users read `README.md`. How the packages compose: `../MAGIC.md
 ## Not done
 
 - Nothing here ran on a host.
-- The operator tooling under `sh-lib` and `sh-scripts/RemoteSwanTools.fn.sh` carries the names of this service. Its check covers its text and a call with no target; no probe ran on a host.
+- The check of `sh-scripts/MvpnTools.fn.sh` and its `sh-lib` runs its arguments, its captures and its three probes against stubs; no probe ran on a host.
 
 ## Scope
 

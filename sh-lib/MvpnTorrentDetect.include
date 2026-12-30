@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# The DHT probe: captures every node, groups by login, keeps monitor rounds, formats the report.
+# MvpnTorrentDetect libDir probeSeconds reportMode taskList [--top N] [--monitor retentionDays]
+# It runs in its own subshell, so its exit trap removes the work folder on every path.
+
+MvpnTorrentDetect()(
+	set -e
+
+	local MVPN_LIB_DIR="$1" probeTime="$2" reportMode="$3" taskList="$4"; shift 4
+
+	local top="" monitorRetentionDays=""
+	while [ "$#" -gt 0 ] ; do
+		case "$1" in
+			--top) top="$2"; shift 2 ;;
+			--monitor) monitorRetentionDays="$2"; shift 2 ;;
+			*) echo "MvpnTorrentDetect: unknown argument: $1" >&2; return 2 ;;
+		esac
+	done
+
+	if [ -z "$taskList" ] ; then
+		echo "MvpnTorrentDetect: No mvpn-node targets selected." >&2
+		return 1
+	fi
+
+	local probeStartDate="$(date +%s)"
+	mkdir -p "$MMDAPP/.local/temp/setup.machine-mvpn"
+	local workDir
+	workDir="$(mktemp -d "$MMDAPP/.local/temp/setup.machine-mvpn/probe.XXXXXX")"
+	trap "rm -rf -- $( printf '%q' "$workDir" )" EXIT
+
+	local projectName sshTarget sshHost sshPort safeName sshPid watchdogPid
+	printf '%s\n' "$taskList" > "$workDir/task-list.tsv"
+	local sshWatchdogSecs=$((probeTime + 60))
+	local pending=""
+	while read -r projectName sshTarget ; do
+		sshHost="${sshTarget%%:*}"
+		sshPort="${sshTarget##*:}"
+		safeName="${projectName//\//_}"
+		ssh -p "$sshPort" -o ConnectTimeout=5 -o BatchMode=yes "root@$sshHost" bash -s -- "$probeTime" < "$MVPN_LIB_DIR/MvpnTorrentDetectCapture.sh" \
+			> "$workDir/$safeName.torrent.out" 2>"$workDir/$safeName.torrent.err" &
+		sshPid=$!
+		( sleep "$sshWatchdogSecs"; kill -9 "$sshPid" 2>/dev/null ) > /dev/null 2>&1 &
+		watchdogPid=$!
+		pending="$pending $sshPid:$watchdogPid:$safeName"
+	done < "$workDir/task-list.tsv"
+	local entry
+	for entry in $pending ; do
+		sshPid="${entry%%:*}"; watchdogPid="${entry#*:}" ; watchdogPid="${watchdogPid%%:*}"
+		sshStatus=0
+		wait "$sshPid" 2>/dev/null || sshStatus=$?
+		[ "$sshStatus" = 0 ] || echo "ssh ended with status $sshStatus" >> "$workDir/${entry##*:}.torrent.err"
+		kill "$watchdogPid" 2>/dev/null || true
+		wait "$watchdogPid" 2>/dev/null || true
+	done
+
+	: > "$workDir/torrent-merged.tsv"
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		[ -s "$workDir/$safeName.torrent.out" ] || continue
+		cat "$workDir/$safeName.torrent.out"
+	done >> "$workDir/torrent-merged.tsv"
+
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		if [ ! -s "$workDir/$safeName.torrent.out" ] && [ -s "$workDir/$safeName.torrent.err" ] ; then
+			echo "MvpnTorrentDetect: ⚠️  WARNING: $projectName ($sshTarget) returned nothing:" >&2
+			sed 's/^/    /' "$workDir/$safeName.torrent.err" >&2
+		fi
+	done
+
+	if [ ! -s "$workDir/torrent-merged.tsv" ] ; then
+		echo "$taskList" | while read -r projectName sshTarget ; do
+			safeName="${projectName//\//_}"
+			[ -s "$workDir/$safeName.torrent.err" ] || continue
+			echo "MvpnTorrentDetect:   $projectName ($sshTarget):" >&2
+			sed 's/^/    /' "$workDir/$safeName.torrent.err" >&2
+		done
+	fi
+
+	local probeTimestamp
+	probeTimestamp="$(date -u +"%H:%M UTC")"
+	awk -F'\t' -v OFS='\t' -v ts="$probeTimestamp" -f "$MVPN_LIB_DIR/MvpnTorrentDetectGroup.awk" \
+		"$workDir/torrent-merged.tsv" | sort -t $'\t' -k4,4rn -k1,1 > "$workDir/torrent-agg-ranked.tsv"
+
+	cut -f1-3 "$workDir/torrent-agg-ranked.tsv" > "$workDir/torrent-agg.tsv"
+	# the cap is on what is shown, never on what a monitor round keeps
+	sed -n "1,${top:-\$}p" "$workDir/torrent-agg-ranked.tsv" > "$workDir/torrent-agg-shown.tsv"
+	cut -f1-3 "$workDir/torrent-agg-shown.tsv" > "$workDir/torrent-shown.tsv"
+	cut -f1-3,5-7 "$workDir/torrent-agg-shown.tsv" > "$workDir/torrent-agg-full.tsv"
+
+	if [ -n "$monitorRetentionDays" ] ; then
+		local stateDir="$MMDAPP/.local/temp/setup.machine-mvpn/torrent-monitor"
+		mkdir -p "$stateDir"
+		local accountTable="$stateDir/account-table.tsv"
+		[ -f "$accountTable" ] || : > "$accountTable"
+		awk -F'\t' -v OFS='\t' -f "$MVPN_LIB_DIR/MvpnTorrentMergeAccountTable.awk" \
+			"$accountTable" "$workDir/torrent-agg.tsv" > "$stateDir/account-table.tsv.new"
+		mv "$stateDir/account-table.tsv.new" "$accountTable"
+
+		type MvpnMonitorNextRound > /dev/null 2>&1 || . "$MVPN_LIB_DIR/MvpnMonitorState.include"
+		local roundN
+		roundN="$(MvpnMonitorNextRound "$stateDir" "dht-report-count")"
+		mkdir -p "$stateDir/round-$roundN"
+		cp "$workDir/torrent-agg.tsv" "$stateDir/round-$roundN/torrent-agg.tsv"
+		: > "$stateDir/round-$roundN/DONE"
+		MvpnMonitorPruneRounds "$stateDir" "$monitorRetentionDays"
+	fi
+
+	if [ "$reportMode" = true ] ; then
+		if [ -n "$monitorRetentionDays" ] ; then
+			# most hashes first, then by login
+			awk -F'\t' -v OFS='\t' '{ print split($3, hashList, ","), $0 ; }' "$accountTable" | sort -t $'\t' -k1,1rn -k2,2 | cut -f2- | sed -n "1,${top:-\$}p" > "$workDir/torrent-table-shown.tsv"
+			MvpnTorrentReportFormat --dht-round "$roundN" "$workDir/torrent-table-shown.tsv"
+		else
+			MvpnTorrentReportFormat --dht-probe "$workDir/torrent-shown.tsv"
+		fi
+	else
+		cat "$workDir/torrent-agg-full.tsv"
+	fi
+
+	echo "MvpnTorrentDetect: All done. Took: $(( $(date +%s) - probeStartDate )) seconds." >&2
+)
+
+# MvpnTorrentReportFormat --dht-probe rows.tsv | --dht-round roundNumber rows.tsv
+# rows: login, last-seen, hashes separated by commas
+MvpnTorrentReportFormat(){
+	set -e
+
+	local reportRows roundLine="DHT detection:"
+	case "$1" in
+		--dht-probe)
+			reportRows="$2"
+		;;
+		--dht-round)
+			reportRows="$3"
+			roundLine="Round **$2** ($(date -u +"%H:%M UTC")) -- last DHT detection:"
+		;;
+		*)
+			echo "MvpnTorrentReportFormat: unknown flag: $1" >&2
+			return 2
+		;;
+	esac
+
+	echo "**DHT Detections**"
+	echo "$roundLine"
+	local loginName lastSeen hashList hashName hashNames anyRow=false
+	while IFS=$'\t' read -r loginName lastSeen hashList ; do
+		[ -n "$loginName" ] || continue
+		anyRow=true
+		printf -- '- `%s`: **_%s_**\n' "$loginName" "$lastSeen"
+		[ -n "$hashList" ] || continue
+		IFS=',' read -ra hashNames <<< "$hashList"
+		for hashName in "${hashNames[@]}" ; do
+			printf -- '  - %s\n' "$hashName"
+		done
+	done < "$reportRows"
+	[ "$anyRow" = true ] || echo "_No DHT activity detected this probe._"
+}

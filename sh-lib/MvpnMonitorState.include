@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The kept rounds of --monitor. Each probe has its own state folder.
+
+# MvpnMonitorNextRound stateDir counterFile: adds one to the counter and prints it
+MvpnMonitorNextRound(){
+	local stateDir="$1" counterFile="$2" roundNumber=0
+	mkdir -p "$stateDir"
+	[ ! -s "$stateDir/$counterFile" ] || IFS= read -r roundNumber < "$stateDir/$counterFile"
+	roundNumber=$(( roundNumber + 1 ))
+	echo "$roundNumber" > "$stateDir/$counterFile"
+	echo "$roundNumber"
+}
+
+# MvpnMonitorPruneRounds stateDir retentionDays: removes the round folders older than that
+MvpnMonitorPruneRounds(){
+	local stateDir="$1" retentionDays="$2"
+	[ -d "$stateDir" ] || return 0
+	find "$stateDir" -maxdepth 1 -type d -name 'round-*' -mtime "+$retentionDays" -exec rm -rf {} +
+}

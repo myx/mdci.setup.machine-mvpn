@@ -72,7 +72,7 @@ A machine account signs its own tokens with a key pair made on its own host. Its
 - `data/mvpn-openvpn/` — the OpenVPN server configuration and its password check.
 - `data/vpnmanager-app/` — the application.
 - `data/os-commands/`, `data/os-services-rc.d/`, `data/sudoers.d/`, `data/cron.d/`, `data/monit/`, `data/ipfw.d/` — host files the FreeBSD floor and the monit feature place.
-- `sh-scripts/RemoteSwanTools.fn.sh`, `sh-lib/` — the operator tooling.
+- `sh-scripts/MvpnTools.fn.sh`, `sh-lib/` — the operator tool: account activity, runtime status and DHT detection on the selected nodes, over ssh. `MvpnTools.fn.sh --help` says how.
 - `sh-test/` — the checks. Each runs with `bash <file>`, needs no host, and reads `setup.feature-mvpn` beside this folder.
 
 Depth is in `MAGIC.md`.

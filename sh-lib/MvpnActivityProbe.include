@@ -1,0 +1,414 @@
+#!/usr/bin/env bash
+# The activity probe and the runtime status: captures every node, ranks the logins, formats the report.
+# MvpnActivityProbe libDir probeSeconds reportMode taskList monitorDays [report options]
+# MvpnRuntimeStatus libDir probeSeconds reportMode taskList [report options]
+# The two probes run in their own subshell, so their exit trap removes the work folder on every path.
+
+MvpnActivityProbe()(
+	set -e
+
+	local MVPN_LIB_DIR="$1" probeTime="$2" reportMode="$3" taskList="$4" monitorRetentionDays="$5"; shift 5
+	local reportArgs="$*"
+
+	if [ -z "$taskList" ] ; then
+		echo "MvpnActivityProbe: No mvpn-node targets selected." >&2
+		return 1
+	fi
+
+	local probeStartDate="$(date +%s)"
+	mkdir -p "$MMDAPP/.local/temp/setup.machine-mvpn"
+	local workDir
+	workDir="$(mktemp -d "$MMDAPP/.local/temp/setup.machine-mvpn/probe.XXXXXX")"
+	trap "rm -rf -- $( printf '%q' "$workDir" )" EXIT
+
+	local projectName sshTarget sshHost sshPort safeName
+	printf '%s\n' "$taskList" > "$workDir/task-list.tsv"
+	local sshPid watchdogPid
+	bash "$MVPN_LIB_DIR/MvpnActivityCombinedCapture.sh" "$MVPN_LIB_DIR" > "$workDir/node-capture.sh"
+	local combinedWatchdogSecs=$((probeTime + 60))
+	local pending=""
+	while read -r projectName sshTarget ; do
+		sshHost="${sshTarget%%:*}"
+		sshPort="${sshTarget##*:}"
+		safeName="${projectName//\//_}"
+		ssh -p "$sshPort" -o ConnectTimeout=5 -o BatchMode=yes "root@$sshHost" bash -s -- "$probeTime" < "$workDir/node-capture.sh" \
+			> "$workDir/$safeName.combined.out" 2>"$workDir/$safeName.combined.err" &
+		sshPid=$!
+		( sleep "$combinedWatchdogSecs"; kill -9 "$sshPid" 2>/dev/null ) > /dev/null 2>&1 &
+		watchdogPid=$!
+		pending="$pending $sshPid:$watchdogPid:$safeName"
+	done < "$workDir/task-list.tsv"
+	local entry
+	for entry in $pending ; do
+		sshPid="${entry%%:*}"; watchdogPid="${entry#*:}" ; watchdogPid="${watchdogPid%%:*}"
+		sshStatus=0
+		wait "$sshPid" 2>/dev/null || sshStatus=$?
+		[ "$sshStatus" = 0 ] || echo "ssh ended with status $sshStatus" >> "$workDir/${entry##*:}.combined.err"
+		kill "$watchdogPid" 2>/dev/null || true
+		wait "$watchdogPid" 2>/dev/null || true
+	done
+
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		: > "$workDir/$safeName.activity.out"
+		: > "$workDir/$safeName.activity.err"
+		: > "$workDir/$safeName.transport.out"
+		: > "$workDir/$safeName.transport.err"
+		: > "$workDir/$safeName.connection.err"
+		if grep -q '^###MVPN_COMBINED_DAEMON_STDOUT_BEGIN###$' "$workDir/$safeName.combined.out" 2>/dev/null ; then
+			awk '/^###MVPN_COMBINED_DAEMON_STDOUT_BEGIN###$/{f=1;next} /^###MVPN_COMBINED_DAEMON_STDOUT_END###$/{f=0;next} f' \
+				"$workDir/$safeName.combined.out" > "$workDir/$safeName.activity.out"
+			awk '/^###MVPN_COMBINED_TRANSPORT_STDOUT_BEGIN###$/{f=1;next} /^###MVPN_COMBINED_TRANSPORT_STDOUT_END###$/{f=0;next} f' \
+				"$workDir/$safeName.combined.out" > "$workDir/$safeName.transport.out"
+			awk '/^###MVPN_COMBINED_DAEMON_STDERR_BEGIN###$/{f=1;next} /^###MVPN_COMBINED_DAEMON_STDERR_END###$/{f=0;next} f' \
+				"$workDir/$safeName.combined.err" > "$workDir/$safeName.activity.err"
+			awk '/^###MVPN_COMBINED_TRANSPORT_STDERR_BEGIN###$/{f=1;next} /^###MVPN_COMBINED_TRANSPORT_STDERR_END###$/{f=0;next} f' \
+				"$workDir/$safeName.combined.err" > "$workDir/$safeName.transport.err"
+		else
+			cat "$workDir/$safeName.combined.err" "$workDir/$safeName.combined.out" > "$workDir/$safeName.connection.err" 2>/dev/null
+		fi
+	done
+
+	: > "$workDir/activity-merged.tsv"
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		[ -s "$workDir/$safeName.activity.out" ] || continue
+		awk -v n="$projectName" -F'\t' -v OFS='\t' '{print n,$0}' "$workDir/$safeName.activity.out"
+	done >> "$workDir/activity-merged.tsv"
+
+	: > "$workDir/transport-merged.tsv"
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		[ -s "$workDir/$safeName.transport.out" ] || continue
+		cat "$workDir/$safeName.transport.out"
+	done >> "$workDir/transport-merged.tsv"
+
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		if [ -s "$workDir/$safeName.connection.err" ] ; then
+			echo "MvpnActivityProbe: ⚠️  WARNING: $projectName ($sshTarget) capture returned nothing:" >&2
+			sed 's/^/    /' "$workDir/$safeName.connection.err" >&2
+		else
+			if [ ! -s "$workDir/$safeName.activity.out" ] && [ -s "$workDir/$safeName.activity.err" ] ; then
+				echo "MvpnActivityProbe: ⚠️  WARNING: $projectName ($sshTarget) daemon-state leg returned nothing:" >&2
+				sed 's/^/    /' "$workDir/$safeName.activity.err" >&2
+			fi
+			if [ ! -s "$workDir/$safeName.transport.out" ] && [ -s "$workDir/$safeName.transport.err" ] ; then
+				echo "MvpnActivityProbe: ⚠️  WARNING: $projectName ($sshTarget) transport-capture leg returned nothing:" >&2
+				sed 's/^/    /' "$workDir/$safeName.transport.err" >&2
+			fi
+		fi
+	done
+
+	if [ ! -s "$workDir/activity-merged.tsv" ] ; then
+		echo "MvpnActivityProbe: ⛔ ERROR: no mvpn node returned activity data -- every capture failed or was empty; see per-node .activity.err below" >&2
+		echo "$taskList" | while read -r projectName sshTarget ; do
+			safeName="${projectName//\//_}"
+			[ -s "$workDir/$safeName.activity.err" ] || continue
+			echo "MvpnActivityProbe:   $projectName ($sshTarget):" >&2
+			sed 's/^/    /' "$workDir/$safeName.activity.err" >&2
+		done
+		return 1
+	fi
+
+	MvpnActivityAggregate "$workDir/activity-merged.tsv" "$workDir/transport-merged.tsv" > "$workDir/activity-agg.tsv"
+
+	if [ -n "$monitorRetentionDays" ] ; then
+		local stateDir="$MMDAPP/.local/temp/setup.machine-mvpn/activity-monitor"
+		type MvpnMonitorNextRound > /dev/null 2>&1 || . "$MVPN_LIB_DIR/MvpnMonitorState.include"
+		local roundN
+		roundN="$(MvpnMonitorNextRound "$stateDir" "round-count")"
+		mkdir -p "$stateDir/round-$roundN"
+		cp "$workDir/activity-agg.tsv" "$stateDir/round-$roundN/activity-agg.tsv"
+		: > "$stateDir/round-$roundN/DONE"
+		MvpnMonitorPruneRounds "$stateDir" "$monitorRetentionDays"
+	fi
+
+	if [ "$reportMode" = true ] ; then
+		MvpnActivityReportFormat --activity "$workDir/activity-agg.tsv" $reportArgs
+	else
+		cat "$workDir/activity-agg.tsv"
+	fi
+
+	echo "MvpnActivityProbe: All done. Took: $(( $(date +%s) - probeStartDate )) seconds." >&2
+)
+
+MvpnRuntimeStatus()(
+	set -e
+
+	local MVPN_LIB_DIR="$1" probeTime="$2" reportMode="$3" taskList="$4"; shift 4
+	local reportArgs="$*"
+
+	if [ -z "$taskList" ] ; then
+		echo "MvpnRuntimeStatus: No mvpn-node targets selected." >&2
+		return 1
+	fi
+
+	local probeStartDate="$(date +%s)"
+	mkdir -p "$MMDAPP/.local/temp/setup.machine-mvpn"
+	local workDir
+	workDir="$(mktemp -d "$MMDAPP/.local/temp/setup.machine-mvpn/probe.XXXXXX")"
+	trap "rm -rf -- $( printf '%q' "$workDir" )" EXIT
+
+	local projectName sshTarget sshHost sshPort safeName sshPid watchdogPid
+	printf '%s\n' "$taskList" > "$workDir/task-list.tsv"
+	local daemonWatchdogSecs=20
+	local pending=""
+	while read -r projectName sshTarget ; do
+		sshHost="${sshTarget%%:*}"
+		sshPort="${sshTarget##*:}"
+		safeName="${projectName//\//_}"
+		ssh -p "$sshPort" -o ConnectTimeout=5 -o BatchMode=yes "root@$sshHost" bash -s < "$MVPN_LIB_DIR/MvpnActivityCapture.sh" \
+			> "$workDir/$safeName.activity.out" 2>"$workDir/$safeName.activity.err" &
+		sshPid=$!
+		( sleep "$daemonWatchdogSecs"; kill -9 "$sshPid" 2>/dev/null ) > /dev/null 2>&1 &
+		watchdogPid=$!
+		pending="$pending $sshPid:$watchdogPid:$safeName"
+	done < "$workDir/task-list.tsv"
+	local entry
+	for entry in $pending ; do
+		sshPid="${entry%%:*}"; watchdogPid="${entry#*:}" ; watchdogPid="${watchdogPid%%:*}"
+		sshStatus=0
+		wait "$sshPid" 2>/dev/null || sshStatus=$?
+		[ "$sshStatus" = 0 ] || echo "ssh ended with status $sshStatus" >> "$workDir/${entry##*:}.activity.err"
+		kill "$watchdogPid" 2>/dev/null || true
+		wait "$watchdogPid" 2>/dev/null || true
+	done
+
+	: > "$workDir/activity-merged.tsv"
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		[ -s "$workDir/$safeName.activity.out" ] || continue
+		awk -v n="$projectName" -F'\t' -v OFS='\t' '{print n,$0}' "$workDir/$safeName.activity.out"
+	done >> "$workDir/activity-merged.tsv"
+
+	echo "$taskList" | while read -r projectName sshTarget ; do
+		safeName="${projectName//\//_}"
+		if [ ! -s "$workDir/$safeName.activity.out" ] && [ -s "$workDir/$safeName.activity.err" ] ; then
+			echo "MvpnRuntimeStatus: ⚠️  WARNING: $projectName ($sshTarget) returned nothing:" >&2
+			sed 's/^/    /' "$workDir/$safeName.activity.err" >&2
+		fi
+	done
+
+	if [ ! -s "$workDir/activity-merged.tsv" ] ; then
+		echo "MvpnRuntimeStatus: ⛔ ERROR: no mvpn node returned activity data -- every capture failed or was empty; see per-node .activity.err below" >&2
+		echo "$taskList" | while read -r projectName sshTarget ; do
+			safeName="${projectName//\//_}"
+			[ -s "$workDir/$safeName.activity.err" ] || continue
+			echo "MvpnRuntimeStatus:   $projectName ($sshTarget):" >&2
+			sed 's/^/    /' "$workDir/$safeName.activity.err" >&2
+		done
+		return 1
+	fi
+
+	MvpnActivityAggregate "$workDir/activity-merged.tsv" > "$workDir/activity-agg.tsv"
+
+	if [ "$reportMode" = true ] ; then
+		MvpnActivityReportFormat --activity "$workDir/activity-agg.tsv" $reportArgs
+	else
+		cat "$workDir/activity-agg.tsv"
+	fi
+
+	echo "MvpnRuntimeStatus: All done. Took: $(( $(date +%s) - probeStartDate )) seconds." >&2
+)
+
+MvpnActivityAggregate(){
+	set -e
+
+	local MVPN_LIB_DIR="$MMDAPP/source/myx/mdci-packages-myx/setup.machine-mvpn/sh-lib"
+	local daemonFile="$1" transportFile="${2:-}"
+
+	local TAGGED
+	if [ -n "$transportFile" ] && [ -s "$transportFile" ] ; then
+		TAGGED=$(awk -F'\t' -v OFS='\t' -f "$MVPN_LIB_DIR/MvpnActivityAggregate.awk" "$daemonFile" "$transportFile")
+	else
+		TAGGED=$(awk -F'\t' -v OFS='\t' -f "$MVPN_LIB_DIR/MvpnActivityAggregate.awk" "$daemonFile")
+	fi
+
+	printf '%s\n' "$TAGGED" | awk -F'\t' '$1=="AGG_DIRECTIONS"'  | sort -t $'\t' -k3 -rn
+	printf '%s\n' "$TAGGED" | awk -F'\t' '$1=="AGG_CONNECTIONS"' | sort -t $'\t' -k3 -rn
+	printf '%s\n' "$TAGGED" | awk -F'\t' '$1=="AGG_TRAFFIC"' \
+	  | awk -F'\t' -v OFS='\t' '{ print $0, $3+$4 }' \
+	  | sort -t $'\t' -k5 -rn \
+	  | cut -f1-4
+	printf '%s\n' "$TAGGED" | awk -F'\t' '$1=="AGG_PROTOCOL" && $2=="CLIENT_IN"' \
+	  | awk -F'\t' -v OFS='\t' '{ print $0, $4+$5 }' \
+	  | sort -t $'\t' -k6 -rn \
+	  | cut -f1-5
+	printf '%s\n' "$TAGGED" | awk -F'\t' '$1=="AGG_PROTOCOL" && $2=="WAN_EXIT"' \
+	  | awk -F'\t' -v OFS='\t' '{ print $0, $4+$5 }' \
+	  | sort -t $'\t' -k6 -rn \
+	  | cut -f1-5
+}
+
+MvpnActivityReportFormat(){
+	set -e
+
+	local top=8 agg="" format=md detail=false
+	local skip_directions=false skip_connections=false skip_traffic=false skip_protocol=false
+	local MVPN_LIB_DIR="$MMDAPP/source/myx/mdci-packages-myx/setup.machine-mvpn/sh-lib"
+
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--activity)
+				agg="$2"; shift 2
+				;;
+			--top)
+				top="$2"; shift 2
+				;;
+			--format)
+				case "$2" in
+					md|text) format="$2" ;;
+					*) echo "MvpnActivityReportFormat: usage: --activity <agg-rows-file> [--top <N>] [--format md|text] [--skip-directions] [--skip-connections] [--skip-traffic] [--skip-protocol] -- unknown --format value: $2" >&2; return 2 ;;
+				esac
+				shift 2
+				;;
+			--skip-directions)
+				skip_directions=true; shift
+				;;
+			--skip-connections)
+				skip_connections=true; shift
+				;;
+			--skip-traffic)
+				skip_traffic=true; shift
+				;;
+			--skip-protocol)
+				skip_protocol=true; shift
+				;;
+			--detail)
+				detail=true; shift
+				;;
+			*)
+				echo "MvpnActivityReportFormat: unknown flag: $1" >&2
+				return 2
+				;;
+		esac
+	done
+
+	if [ -z "$agg" ]; then
+		echo "MvpnActivityReportFormat: usage: --activity <agg-rows-file> [--top <N>] [--format md|text] [--detail] [--skip-directions] [--skip-connections] [--skip-traffic] [--skip-protocol]" >&2
+		return 2
+	fi
+
+	_mvpnActivityFmtBytes() {
+		awk -v b="${1:-0}" -f "$MVPN_LIB_DIR/MvpnActivityFmtBytes.awk"
+	}
+	_mvpnActivityHeading() {
+		if [ "$format" = "text" ]; then
+			printf '%s:\n' "$1" | tr '[:lower:]' '[:upper:]'
+		else
+			printf '# %s\n' "$1"
+		fi
+	}
+	_mvpnActivityItem() {
+		if [ "$format" = "text" ]; then
+			printf -- '- %s: %s\n' "$1" "$2"
+		else
+			printf -- '- `%s`: %s\n' "$1" "$2"
+		fi
+	}
+	_mvpnActivityProtocolItem() {
+		if [ "$format" = "text" ]; then
+			printf -- '- %s: %s\n' "$1" "$2"
+		else
+			printf -- '- **%s**: %s\n' "$1" "$2"
+		fi
+	}
+	_mvpnActivityOverflowMarker() {
+		printf -- '%s_..._\n' "$1"
+	}
+
+	if [ "$skip_directions" != "true" ]; then
+		_mvpnActivityHeading "Most Hosts"
+		echo
+		local totalDirections
+		totalDirections="$(awk -F'\t' '$1=="AGG_DIRECTIONS" && $2!=""' "$agg" | wc -l | tr -d ' ')"
+		local rankedDirections
+		rankedDirections="$(awk -v rankRows=1 -f "$MVPN_LIB_DIR/MvpnActivityHostPrefix.awk" "$agg" | sort -t $'\t' -k1,1 -k2,2 -rn)"
+		local n=0
+		printf '%s\n' "$rankedDirections" | while IFS=$'\t' read -r netsCount cnt id hosts; do
+			[ -z "${id:-}" ] && continue
+			n=$((n + 1))
+			[ "$n" -gt "$top" ] && break
+			if [ "$format" = "text" ]; then
+				printf -- '- %s: %s nets, %s hosts\n' "$id" "$netsCount" "$cnt"
+			else
+				printf -- '- `%s`: **%s** nets, **%s** hosts\n' "$id" "$netsCount" "$cnt"
+			fi
+			if [ "$detail" = "true" ]; then
+				local prefixList
+				prefixList="$(awk -v hosts="$hosts" -f "$MVPN_LIB_DIR/MvpnActivityHostPrefix.awk" | sort -t $'\t' -k1,1 -rn)"
+				printf '%s\n' "$prefixList" | sed -n 1,8p | cut -f2 | while read -r prefix; do
+					printf '  - %s\n' "$prefix"
+				done
+				[ "$netsCount" -le 8 ] || _mvpnActivityOverflowMarker "  - "
+			fi
+		done
+		[ "$totalDirections" -le "$top" ] || _mvpnActivityOverflowMarker "- "
+		echo
+	fi
+
+	if [ "$skip_connections" != "true" ]; then
+		_mvpnActivityHeading "Most Flows"
+		echo
+		local totalFlows
+		totalFlows="$(awk -F'\t' '$1=="AGG_CONNECTIONS" && $2!=""' "$agg" | wc -l | tr -d ' ')"
+		local n=0
+		awk -F'\t' '$1=="AGG_CONNECTIONS"' "$agg" | while IFS=$'\t' read -r _tag id cnt; do
+			[ -z "${id:-}" ] && continue
+			n=$((n + 1))
+			[ "$n" -gt "$top" ] && break
+			_mvpnActivityItem "$id" "$cnt flow(s)"
+		done
+		[ "$totalFlows" -le "$top" ] || _mvpnActivityOverflowMarker "- "
+		echo
+	fi
+
+	if [ "$skip_traffic" != "true" ]; then
+		_mvpnActivityHeading "Most Traffic"
+		echo
+		local totalTraffic
+		totalTraffic="$(awk -F'\t' '$1=="AGG_TRAFFIC" && $2!=""' "$agg" | wc -l | tr -d ' ')"
+		local n=0
+		awk -F'\t' '$1=="AGG_TRAFFIC"' "$agg" | while IFS=$'\t' read -r _tag id rx tx; do
+			[ -z "${id:-}" ] && continue
+			n=$((n + 1))
+			[ "$n" -gt "$top" ] && break
+			local combined; combined="$(_mvpnActivityFmtBytes "$((rx + tx))")"
+			_mvpnActivityItem "$id" "$combined (rx $(_mvpnActivityFmtBytes "$rx"), tx $(_mvpnActivityFmtBytes "$tx"))"
+		done
+		[ "$totalTraffic" -le "$top" ] || _mvpnActivityOverflowMarker "- "
+		echo
+	fi
+
+	if [ "$skip_protocol" != "true" ]; then
+		_mvpnActivityHeading "By Protocol (VPN)"
+		echo
+		awk -F'\t' '$1=="AGG_PROTOCOL" && $2=="CLIENT_IN"' "$agg" | while IFS=$'\t' read -r _tag _grp category rx tx; do
+			[ -z "${category:-}" ] && continue
+			_mvpnActivityProtocolItem "$category" "$(_mvpnActivityFmtBytes "$((rx + tx))")"
+		done
+		echo
+
+		_mvpnActivityHeading "By Protocol (TCP/UDP)"
+		echo
+		awk -F'\t' '$1=="AGG_PROTOCOL" && $2=="WAN_EXIT" && ($3=="TCP" || $3=="UDP" || $3=="IP(Other, non-TCP, non-UDP)")' "$agg" | while IFS=$'\t' read -r _tag _grp category rx tx; do
+			[ -z "${category:-}" ] && continue
+			[ "${rx:-0}" -eq 0 ] && [ "${tx:-0}" -eq 0 ] && continue
+			local combined; combined="$(_mvpnActivityFmtBytes "$((rx + tx))")"
+			local label="$category"
+			[ "$category" = "IP(Other, non-TCP, non-UDP)" ] && label="IP/Other"
+			_mvpnActivityProtocolItem "$label" "$combined (rx $(_mvpnActivityFmtBytes "$rx"), tx $(_mvpnActivityFmtBytes "$tx"))"
+		done
+		echo
+
+		_mvpnActivityHeading "By Protocol (IP/IPv6)"
+		echo
+		awk -F'\t' '$1=="AGG_PROTOCOL" && $2=="WAN_EXIT" && ($3=="IPv4" || $3=="IPv6")' "$agg" | while IFS=$'\t' read -r _tag _grp category rx tx; do
+			[ -z "${category:-}" ] && continue
+			[ "${rx:-0}" -eq 0 ] && [ "${tx:-0}" -eq 0 ] && continue
+			local combined; combined="$(_mvpnActivityFmtBytes "$((rx + tx))")"
+			_mvpnActivityProtocolItem "$category" "$combined (rx $(_mvpnActivityFmtBytes "$rx"), tx $(_mvpnActivityFmtBytes "$tx"))"
+		done
+	fi
+}
